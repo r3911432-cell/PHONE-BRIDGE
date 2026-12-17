@@ -22,10 +22,12 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
+import okio.ByteString;
 
 public class PhoneBridgeClient {
 
     private static final int PROTOCOL_VERSION = 1;
+    private static final int MAX_FRAME_SIZE = 2 * 1024 * 1024;
 
     private static final String FINGERPRINT =
         "f655bf2f3816eb3636753257b0a6e50fdffe6a811f14f243e3ef643aff5ef744";
@@ -46,9 +48,8 @@ public class PhoneBridgeClient {
 
     private final OkHttpClient client;
 
-    private WebSocket socket;
-    private MessageListener listener;
-
+    private volatile WebSocket socket;
+    private volatile MessageListener listener;
     private volatile boolean paired = false;
 
     public PhoneBridgeClient(Context context) throws Exception {
@@ -84,10 +85,7 @@ public class PhoneBridgeClient {
         );
 
         store.load(null, null);
-        store.setCertificateEntry(
-            "phonebridge",
-            certificate
-        );
+        store.setCertificateEntry("phonebridge", certificate);
 
         TrustManagerFactory trustFactory =
             TrustManagerFactory.getInstance(
@@ -103,9 +101,7 @@ public class PhoneBridgeClient {
 
         sslContext.init(
             null,
-            new javax.net.ssl.TrustManager[]{
-                trustManager
-            },
+            new javax.net.ssl.TrustManager[]{trustManager},
             null
         );
 
@@ -124,8 +120,8 @@ public class PhoneBridgeClient {
     ) {
 
         if (socket != null) {
-            if (listener != null) {
-                listener.onError(
+            if (messageListener != null) {
+                messageListener.onError(
                     "A connection is already active"
                 );
             }
@@ -134,9 +130,7 @@ public class PhoneBridgeClient {
 
         if (ip == null || !IPV4_PATTERN.matcher(ip).matches()) {
             if (messageListener != null) {
-                messageListener.onError(
-                    "Invalid IPv4 address"
-                );
+                messageListener.onError("Invalid IPv4 address");
             }
             return;
         }
@@ -176,25 +170,15 @@ public class PhoneBridgeClient {
                     JSONObject pairing = new JSONObject();
 
                     try {
-                        pairing.put(
-                            "type",
-                            "PAIR_REQUEST"
-                        );
-
-                        pairing.put(
-                            "version",
-                            PROTOCOL_VERSION
-                        );
-
-                        pairing.put(
-                            "code",
-                            pairingCode
-                        );
+                        pairing.put("type", "PAIR_REQUEST");
+                        pairing.put("version", PROTOCOL_VERSION);
+                        pairing.put("code", pairingCode);
 
                     } catch (JSONException error) {
                         reportError(
                             "Could not create pairing request"
                         );
+
                         webSocket.close(
                             1000,
                             "Invalid pairing request"
@@ -203,9 +187,7 @@ public class PhoneBridgeClient {
                     }
 
                     if (!webSocket.send(pairing.toString())) {
-                        reportError(
-                            "Could not send pairing request"
-                        );
+                        reportError("Could not send pairing request");
 
                         webSocket.close(
                             1001,
@@ -221,8 +203,7 @@ public class PhoneBridgeClient {
                 ) {
 
                     try {
-                        JSONObject message =
-                            new JSONObject(text);
+                        JSONObject message = new JSONObject(text);
 
                         if (message.optInt("version", -1)
                                 != PROTOCOL_VERSION) {
@@ -243,14 +224,14 @@ public class PhoneBridgeClient {
                             paired = false;
                         }
 
-                        if (listener != null) {
-                            listener.onMessage(message);
+                        MessageListener currentListener = listener;
+
+                        if (currentListener != null) {
+                            currentListener.onMessage(message);
                         }
 
                     } catch (JSONException error) {
-                        reportError(
-                            "Invalid server message"
-                        );
+                        reportError("Invalid server message");
                     }
                 }
 
@@ -261,17 +242,21 @@ public class PhoneBridgeClient {
                     Response response
                 ) {
 
-                    paired = false;
-                    socket = null;
+                    if (socket == webSocket) {
+                        paired = false;
+                        socket = null;
 
-                    reportError(
-                        error.getMessage() == null
-                            ? "Connection failed"
-                            : error.getMessage()
-                    );
+                        reportError(
+                            error.getMessage() == null
+                                ? "Connection failed"
+                                : error.getMessage()
+                        );
 
-                    if (listener != null) {
-                        listener.onDisconnected();
+                        MessageListener currentListener = listener;
+
+                        if (currentListener != null) {
+                            currentListener.onDisconnected();
+                        }
                     }
                 }
 
@@ -282,11 +267,15 @@ public class PhoneBridgeClient {
                     String reason
                 ) {
 
-                    paired = false;
-                    socket = null;
+                    if (socket == webSocket) {
+                        paired = false;
+                        socket = null;
 
-                    if (listener != null) {
-                        listener.onDisconnected();
+                        MessageListener currentListener = listener;
+
+                        if (currentListener != null) {
+                            currentListener.onDisconnected();
+                        }
                     }
                 }
             }
@@ -302,7 +291,9 @@ public class PhoneBridgeClient {
         JSONObject data
     ) {
 
-        if (socket == null || !paired) {
+        WebSocket currentSocket = socket;
+
+        if (currentSocket == null || !paired) {
             return false;
         }
 
@@ -313,8 +304,7 @@ public class PhoneBridgeClient {
             message.put("version", PROTOCOL_VERSION);
 
             if (data != null) {
-                java.util.Iterator<String> keys =
-                    data.keys();
+                java.util.Iterator<String> keys = data.keys();
 
                 while (keys.hasNext()) {
                     String key = keys.next();
@@ -324,23 +314,53 @@ public class PhoneBridgeClient {
                         continue;
                     }
 
-                    message.put(
-                        key,
-                        data.get(key)
-                    );
+                    message.put(key, data.get(key));
                 }
             }
 
-            return socket.send(message.toString());
+            return currentSocket.send(message.toString());
 
         } catch (JSONException error) {
             return false;
         }
     }
 
+    public boolean sendFrame(byte[] jpegFrame) {
+
+        WebSocket currentSocket = socket;
+
+        if (currentSocket == null || !paired) {
+            return false;
+        }
+
+        if (jpegFrame == null ||
+            jpegFrame.length < 4 ||
+            jpegFrame.length > MAX_FRAME_SIZE) {
+            return false;
+        }
+
+        boolean validStart =
+            (jpegFrame[0] & 0xFF) == 0xFF &&
+            (jpegFrame[1] & 0xFF) == 0xD8;
+
+        int last = jpegFrame.length - 2;
+
+        boolean validEnd =
+            (jpegFrame[last] & 0xFF) == 0xFF &&
+            (jpegFrame[last + 1] & 0xFF) == 0xD9;
+
+        if (!validStart || !validEnd) {
+            return false;
+        }
+
+        return currentSocket.send(ByteString.of(jpegFrame));
+    }
+
     private void reportError(String error) {
-        if (listener != null) {
-            listener.onError(error);
+        MessageListener currentListener = listener;
+
+        if (currentListener != null) {
+            currentListener.onError(error);
         }
     }
 
@@ -348,13 +368,14 @@ public class PhoneBridgeClient {
 
         paired = false;
 
-        if (socket != null) {
-            socket.close(
+        WebSocket currentSocket = socket;
+        socket = null;
+
+        if (currentSocket != null) {
+            currentSocket.close(
                 1000,
                 "User disconnected"
             );
-
-            socket = null;
         }
     }
 }
