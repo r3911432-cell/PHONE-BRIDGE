@@ -3,6 +3,9 @@ package com.phonebridge;
 
 import android.content.Context;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.InputStream;
 import java.security.KeyStore;
 import java.security.MessageDigest;
@@ -20,11 +23,21 @@ import okhttp3.WebSocketListener;
 
 public class PhoneBridgeClient {
 
+    private static final int PROTOCOL_VERSION = 1;
+
     private static final String FINGERPRINT =
         "f655bf2f3816eb3636753257b0a6e50fdffe6a811f14f243e3ef643aff5ef744";
 
+    public interface MessageListener {
+        void onMessage(JSONObject message);
+        void onError(String error);
+        void onConnected();
+        void onDisconnected();
+    }
+
     private final OkHttpClient client;
     private WebSocket socket;
+    private MessageListener listener;
 
     public PhoneBridgeClient(Context context) throws Exception {
 
@@ -88,13 +101,121 @@ public class PhoneBridgeClient {
 
     public void connect(
         String ip,
-        WebSocketListener listener
+        MessageListener messageListener
     ) {
+        listener = messageListener;
+
         Request request = new Request.Builder()
             .url("wss://" + ip + ":8765")
             .build();
 
-        socket = client.newWebSocket(request, listener);
+        socket = client.newWebSocket(
+            request,
+            new WebSocketListener() {
+
+                @Override
+                public void onOpen(
+                    WebSocket webSocket,
+                    okhttp3.Response response
+                ) {
+                    if (listener != null) {
+                        listener.onConnected();
+                    }
+                }
+
+                @Override
+                public void onMessage(
+                    WebSocket webSocket,
+                    String text
+                ) {
+                    try {
+                        JSONObject message =
+                            new JSONObject(text);
+
+                        if (message.optInt("version", -1)
+                                != PROTOCOL_VERSION) {
+                            throw new JSONException(
+                                "Unsupported protocol version"
+                            );
+                        }
+
+                        if (listener != null) {
+                            listener.onMessage(message);
+                        }
+
+                    } catch (JSONException error) {
+                        if (listener != null) {
+                            listener.onError(
+                                "Invalid server message"
+                            );
+                        }
+                    }
+                }
+
+                @Override
+                public void onFailure(
+                    WebSocket webSocket,
+                    Throwable error,
+                    okhttp3.Response response
+                ) {
+                    if (listener != null) {
+                        listener.onError(
+                            error.getMessage() == null
+                                ? "Connection failed"
+                                : error.getMessage()
+                        );
+                    }
+                }
+
+                @Override
+                public void onClosed(
+                    WebSocket webSocket,
+                    int code,
+                    String reason
+                ) {
+                    if (listener != null) {
+                        listener.onDisconnected();
+                    }
+                }
+            }
+        );
+    }
+
+    public boolean sendMessage(
+        String type,
+        JSONObject data
+    ) {
+        if (socket == null) {
+            return false;
+        }
+
+        try {
+            JSONObject message = new JSONObject();
+
+            message.put("type", type);
+            message.put("version", PROTOCOL_VERSION);
+
+            if (data != null) {
+                java.util.Iterator<String> keys =
+                    data.keys();
+
+                while (keys.hasNext()) {
+                    String key = keys.next();
+
+                    if (key.equals("type")
+                            || key.equals("version")) {
+                        continue;
+                    }
+
+                    message.put(key, data.get(key));
+                }
+            }
+
+            return socket.send(message.toString());
+
+        } catch (JSONException error) {
+            return false;
+        }
     }
 
     public void disconnect() {
