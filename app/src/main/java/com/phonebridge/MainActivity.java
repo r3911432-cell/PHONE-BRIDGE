@@ -1,6 +1,7 @@
 
 package com.phonebridge;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
@@ -58,25 +59,7 @@ public class MainActivity extends Activity {
 
                 if (message == null) return;
 
-                int color;
-
-                if (colorCode == 2) {
-                    color = Color.rgb(80, 220, 140);
-                } else if (colorCode == 1) {
-                    color = Color.rgb(255, 190, 80);
-                } else {
-                    color = Color.rgb(255, 110, 130);
-                }
-
-                setStatus("●  " + message, color);
-
-                if (colorCode == 0) {
-                    connectButton.setEnabled(true);
-                    disconnectButton.setEnabled(false);
-                } else {
-                    connectButton.setEnabled(false);
-                    disconnectButton.setEnabled(true);
-                }
+                showConnectionStatus(message, colorCode);
             }
         };
 
@@ -143,7 +126,6 @@ public class MainActivity extends Activity {
         );
 
         disconnectButton = button("قطع اتصال", red);
-        disconnectButton.setEnabled(false);
         connection.addView(disconnectButton);
 
         disconnectButton.setOnClickListener(
@@ -186,6 +168,62 @@ public class MainActivity extends Activity {
         root.addView(footer);
 
         setContentView(scroll);
+
+        refreshConnectionStatus();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshConnectionStatus();
+    }
+
+    private void refreshConnectionStatus() {
+
+        if (ScreenCaptureService.isConnected()) {
+
+            showConnectionStatus(
+                "اتصال برقرار است", 2
+            );
+
+        } else if (ScreenCaptureService.isConnecting()) {
+
+            showConnectionStatus(
+                "در حال اتصال به لپ‌تاپ...", 1
+            );
+
+        } else {
+
+            showConnectionStatus(
+                "قطع اتصال", 0
+            );
+        }
+    }
+
+    private void showConnectionStatus(
+        String message,
+        int colorCode
+    ) {
+
+        int color;
+
+        if (colorCode == 2) {
+            color = Color.rgb(80, 220, 140);
+        } else if (colorCode == 1) {
+            color = Color.rgb(255, 190, 80);
+        } else {
+            color = Color.rgb(255, 110, 130);
+        }
+
+        setStatus("●  " + message, color);
+
+        if (connectButton != null) {
+            connectButton.setEnabled(colorCode == 0);
+        }
+
+        if (disconnectButton != null) {
+            disconnectButton.setEnabled(colorCode != 0);
+        }
     }
 
     private void registerStatusReceiver() {
@@ -195,12 +233,15 @@ public class MainActivity extends Activity {
         );
 
         if (Build.VERSION.SDK_INT >= 33) {
+
             registerReceiver(
                 statusReceiver,
                 filter,
                 Context.RECEIVER_NOT_EXPORTED
             );
+
         } else {
+
             registerReceiver(statusReceiver, filter);
         }
 
@@ -289,6 +330,7 @@ public class MainActivity extends Activity {
                 }
 
                 dialog.dismiss();
+
                 requestNotificationPermission(ip, code);
             });
         });
@@ -306,17 +348,18 @@ public class MainActivity extends Activity {
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(
-                "android.permission.POST_NOTIFICATIONS"
+                Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED) {
 
             requestPermissions(
                 new String[]{
-                    "android.permission.POST_NOTIFICATIONS"
+                    Manifest.permission.POST_NOTIFICATIONS
                 },
                 NOTIFICATION_PERMISSION_CODE
             );
 
         } else {
+
             startConnection(ip, code);
         }
     }
@@ -327,6 +370,7 @@ public class MainActivity extends Activity {
         String[] permissions,
         int[] grantResults
     ) {
+
         super.onRequestPermissionsResult(
             requestCode, permissions, grantResults
         );
@@ -340,44 +384,33 @@ public class MainActivity extends Activity {
             pendingCode = null;
 
             if (ip != null && code != null) {
-
-                if (grantResults.length > 0 &&
-                    grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-
-                    startConnection(ip, code);
-
-                } else {
-
-                    Toast.makeText(
-                        this,
-                        "اجازه اعلان داده نشد؛ اتصال همچنان درخواست می‌شود.",
-                        Toast.LENGTH_LONG
-                    ).show();
-
-                    startConnection(ip, code);
-                }
+                startConnection(ip, code);
             }
         }
     }
 
     private void startConnection(String ip, String code) {
 
-        setStatus(
-            "●  در حال اتصال...",
-            Color.rgb(255, 190, 80)
+        showConnectionStatus(
+            "در حال اتصال...", 1
         );
-
-        connectButton.setEnabled(false);
-        disconnectButton.setEnabled(true);
 
         Intent intent = new Intent(
             this,
             ScreenCaptureService.class
         );
 
-        intent.setAction(ScreenCaptureService.ACTION_CONNECT);
-        intent.putExtra(ScreenCaptureService.EXTRA_IP, ip);
-        intent.putExtra(ScreenCaptureService.EXTRA_CODE, code);
+        intent.setAction(
+            ScreenCaptureService.ACTION_CONNECT
+        );
+
+        intent.putExtra(
+            ScreenCaptureService.EXTRA_IP, ip
+        );
+
+        intent.putExtra(
+            ScreenCaptureService.EXTRA_CODE, code
+        );
 
         try {
 
@@ -389,12 +422,8 @@ public class MainActivity extends Activity {
 
         } catch (Exception error) {
 
-            connectButton.setEnabled(true);
-            disconnectButton.setEnabled(false);
-
-            setStatus(
-                "●  خطا در شروع سرویس",
-                Color.rgb(255, 110, 130)
+            showConnectionStatus(
+                "خطا در شروع سرویس", 0
             );
 
             Toast.makeText(
@@ -407,12 +436,9 @@ public class MainActivity extends Activity {
 
     private void disconnectFromLaptop() {
 
-        setStatus(
-            "●  در حال قطع اتصال...",
-            Color.rgb(255, 190, 80)
+        showConnectionStatus(
+            "در حال قطع اتصال...", 1
         );
-
-        disconnectButton.setEnabled(false);
 
         Intent intent = new Intent(
             this,
@@ -424,19 +450,23 @@ public class MainActivity extends Activity {
         );
 
         try {
+
             startService(intent);
+
         } catch (Exception error) {
 
-            connectButton.setEnabled(true);
+            refreshConnectionStatus();
 
-            setStatus(
-                "●  خطا در قطع اتصال",
-                Color.rgb(255, 110, 130)
-            );
+            Toast.makeText(
+                this,
+                "خطا در قطع اتصال: " + error.getMessage(),
+                Toast.LENGTH_LONG
+            ).show();
         }
     }
 
     private void setStatus(String message, int color) {
+
         if (status != null) {
             status.setText(message);
             status.setTextColor(color);
@@ -549,20 +579,25 @@ public class MainActivity extends Activity {
     }
 
     private void space(int height) {
+
         View v = new View(this);
+
         root.addView(v, new LinearLayout.LayoutParams(
             1, dp(height)
         ));
     }
 
     private void spaceIn(LinearLayout box, int height) {
+
         View v = new View(this);
+
         box.addView(v, new LinearLayout.LayoutParams(
             1, dp(height)
         ));
     }
 
     private int dp(int value) {
+
         return (int) (
             value * getResources()
                 .getDisplayMetrics().density
