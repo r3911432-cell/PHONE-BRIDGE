@@ -2,13 +2,17 @@
 package com.phonebridge;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.os.Bundle;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -38,7 +42,6 @@ public class MainActivity extends Activity {
 
         scroll.addView(root);
 
-        // Logo
         TextView logo = new TextView(this);
         logo.setText("◈ PHONE BRIDGE");
         logo.setTextSize(27);
@@ -47,17 +50,17 @@ public class MainActivity extends Activity {
         logo.setGravity(Gravity.CENTER);
         root.addView(logo);
 
-        TextView subtitle = text("YOUR DEVICES. ONE BRIDGE.", 11,
-                Color.LTGRAY);
+        TextView subtitle = text(
+                "YOUR DEVICES. ONE BRIDGE.", 11, Color.LTGRAY);
         subtitle.setGravity(Gravity.CENTER);
         root.addView(subtitle);
 
         space(30);
 
-        // Connection card
         LinearLayout connection = card();
 
-        TextView connectionTitle = text("وضعیت اتصال", 20, Color.WHITE);
+        TextView connectionTitle =
+                text("وضعیت اتصال", 20, Color.WHITE);
         connectionTitle.setTypeface(null, Typeface.BOLD);
         connection.addView(connectionTitle);
 
@@ -68,26 +71,21 @@ public class MainActivity extends Activity {
         connection.addView(status);
 
         TextView detail = text(
-                "هنوز هیچ گوشی‌ای متصل نشده است.", 13,
-                Color.LTGRAY);
+                "هنوز هیچ گوشی‌ای متصل نشده است.",
+                13, Color.LTGRAY);
         connection.addView(detail);
 
-        Button connect = button("اتصال به گوشی  +", blue);
+        Button connect = button("اتصال به لپ‌تاپ  +", blue);
         connection.addView(connect);
 
-        connect.setOnClickListener(v -> {
-            status.setText("●  آماده جفت‌سازی");
-            status.setTextColor(blue);
-            Toast.makeText(this,
-                    "مرحله اتصال در حال توسعه است",
-                    Toast.LENGTH_SHORT).show();
-        });
+        connect.setOnClickListener(v -> showPairDialog());
 
         root.addView(connection);
 
         space(22);
 
-        TextView featuresTitle = text("امکانات اصلی", 21, Color.WHITE);
+        TextView featuresTitle =
+                text("امکانات اصلی", 21, Color.WHITE);
         featuresTitle.setTypeface(null, Typeface.BOLD);
         root.addView(featuresTitle);
 
@@ -106,17 +104,76 @@ public class MainActivity extends Activity {
                 "ارسال و دریافت فایل‌ها", purple);
 
         addFeature("♧", "اعلان‌ها",
-                "مشاهده اعلان‌های گوشی با اجازه کاربر", blue);
+                "مشاهده اعلان‌ها با اجازه کاربر", blue);
 
         space(22);
 
         TextView footer = text(
-                "PHONE BRIDGE  •  VERSION 1.0",
+                "PHONE BRIDGE • VERSION 1.0",
                 11, Color.GRAY);
         footer.setGravity(Gravity.CENTER);
         root.addView(footer);
 
         setContentView(scroll);
+    }
+
+    private void showPairDialog() {
+
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(22), dp(18), dp(22), dp(10));
+
+        TextView title = text(
+                "جفت‌سازی دستگاه", 20, Color.WHITE);
+        title.setTypeface(null, Typeface.BOLD);
+        layout.addView(title);
+
+        TextView description = text(
+                "کد ۶ رقمی نمایش‌داده‌شده در لپ‌تاپ را وارد کنید.",
+                14, Color.LTGRAY);
+        description.setPadding(0, dp(12), 0, dp(15));
+        layout.addView(description);
+
+        EditText codeInput = new EditText(this);
+        codeInput.setHint("000000");
+        codeInput.setTextColor(Color.WHITE);
+        codeInput.setHintTextColor(Color.GRAY);
+        codeInput.setTextSize(24);
+        codeInput.setGravity(Gravity.CENTER);
+        codeInput.setInputType(
+                InputType.TYPE_CLASS_NUMBER);
+        codeInput.setFilters(new InputFilter[]{
+                new InputFilter.LengthFilter(6)
+        });
+
+        layout.addView(codeInput);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(layout)
+                .setNegativeButton("لغو", (d, w) -> d.dismiss())
+                .setPositiveButton("تأیید", null)
+                .create();
+
+        dialog.setOnShowListener(d -> {
+            Button confirm = dialog.getButton(
+                    AlertDialog.BUTTON_POSITIVE);
+
+            confirm.setOnClickListener(v -> {
+                String code = codeInput.getText().toString();
+
+                if (code.length() != 6) {
+                    codeInput.setError(
+                            "کد باید دقیقاً ۶ رقم باشد");
+                    return;
+                }
+
+                Toast.makeText(this,
+                        "ارتباط سرور هنوز پیاده‌سازی نشده است",
+                        Toast.LENGTH_LONG).show();
+            });
+        });
+
+        dialog.show();
     }
 
     private void addFeature(String icon, String name,
@@ -142,12 +199,11 @@ public class MainActivity extends Activity {
 
         info.addView(title);
         info.addView(desc);
-
         item.addView(info);
 
         item.setOnClickListener(v ->
                 Toast.makeText(this,
-                        "این قابلیت در مرحله بعد پیاده‌سازی می‌شود",
+                        "این قابلیت هنوز پیاده‌سازی نشده است",
                         Toast.LENGTH_SHORT).show());
 
         root.addView(item);
@@ -161,21 +217,18 @@ public class MainActivity extends Activity {
 
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[] {
+                new int[]{
                         Color.rgb(28, 38, 65),
                         Color.rgb(20, 23, 45)
                 });
 
         bg.setCornerRadius(dp(20));
         bg.setStroke(dp(1), Color.rgb(55, 90, 145));
-
         box.setBackground(bg);
 
-        LinearLayout.LayoutParams params =
-                new LinearLayout.LayoutParams(
-                        -1, -2);
+        box.setLayoutParams(
+                new LinearLayout.LayoutParams(-1, -2));
 
-        box.setLayoutParams(params);
         return box;
     }
 
@@ -188,15 +241,13 @@ public class MainActivity extends Activity {
 
         GradientDrawable bg = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[] { color, purple });
+                new int[]{color, purple});
 
         bg.setCornerRadius(dp(15));
         b.setBackground(bg);
 
         LinearLayout.LayoutParams params =
-                new LinearLayout.LayoutParams(
-                        -1, dp(52));
-
+                new LinearLayout.LayoutParams(-1, dp(52));
         params.topMargin = dp(18);
         b.setLayoutParams(params);
 
