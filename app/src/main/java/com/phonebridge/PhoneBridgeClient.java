@@ -7,6 +7,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
@@ -28,6 +29,7 @@ public class PhoneBridgeClient {
 
     private static final int PROTOCOL_VERSION = 1;
     private static final int MAX_FRAME_SIZE = 2 * 1024 * 1024;
+    private static final int MAX_MESSAGE_SIZE = 4096;
 
     private static final String FINGERPRINT =
         "f655bf2f3816eb3636753257b0a6e50fdffe6a811f14f243e3ef643aff5ef744";
@@ -52,8 +54,6 @@ public class PhoneBridgeClient {
     private volatile MessageListener listener;
     private volatile boolean paired = false;
 
-    private final Object lock = new Object();
-
     public PhoneBridgeClient(Context context) throws Exception {
 
         CertificateFactory factory =
@@ -73,9 +73,7 @@ public class PhoneBridgeClient {
         StringBuilder actual = new StringBuilder();
 
         for (byte b : digest) {
-            actual.append(
-                String.format("%02x", b & 0xff)
-            );
+            actual.append(String.format("%02x", b & 0xff));
         }
 
         if (!FINGERPRINT.equals(actual.toString())) {
@@ -89,10 +87,7 @@ public class PhoneBridgeClient {
         );
 
         store.load(null, null);
-        store.setCertificateEntry(
-            "phonebridge",
-            certificate
-        );
+        store.setCertificateEntry("phonebridge", certificate);
 
         TrustManagerFactory trustFactory =
             TrustManagerFactory.getInstance(
@@ -104,14 +99,11 @@ public class PhoneBridgeClient {
         X509TrustManager trustManager =
             (X509TrustManager) trustFactory.getTrustManagers()[0];
 
-        SSLContext sslContext =
-            SSLContext.getInstance("TLS");
+        SSLContext sslContext = SSLContext.getInstance("TLS");
 
         sslContext.init(
             null,
-            new javax.net.ssl.TrustManager[]{
-                trustManager
-            },
+            new javax.net.ssl.TrustManager[]{trustManager},
             null
         );
 
@@ -120,350 +112,212 @@ public class PhoneBridgeClient {
                 sslContext.getSocketFactory(),
                 trustManager
             )
-            .pingInterval(
-                20,
-                java.util.concurrent.TimeUnit.SECONDS
-            )
             .build();
     }
 
-    public void connect(
+    private boolean isValidServerMessage(String type) {
+
+        return "SERVER_INFO".equals(type) ||
+               "PAIR_PENDING".equals(type) ||
+               "PAIR_APPROVED".equals(type) ||
+               "PAIR_REJECTED".equals(type) ||
+               "SESSION_READY".equals(type) ||
+               "DISCONNECT".equals(type);
+    }
+
+    public synchronized void connect(
         String ip,
         String pairingCode,
         MessageListener messageListener
     ) {
 
-        if (messageListener == null) {
+        if (socket != null) {
+            if (messageListener != null) {
+                messageListener.onError(
+                    "A connection is already active"
+                );
+            }
             return;
         }
 
-        if (ip == null) {
-            messageListener.onError(
-                "IP address is required"
-            );
-            return;
-        }
-
-        ip = ip.trim();
-
-        if (!isValidIPv4(ip)) {
-            messageListener.onError(
-                "Invalid IPv4 address"
-            );
+        if (ip == null || !IPV4_PATTERN.matcher(ip).matches()) {
+            if (messageListener != null) {
+                messageListener.onError("Invalid IPv4 address");
+            }
             return;
         }
 
         if (pairingCode == null ||
-            !pairingCode.matches("[0-9]{6}")) {
+            !pairingCode.matches("\\d{6}")) {
 
-            messageListener.onError(
-                "Pairing code must contain 6 digits"
-            );
+            if (messageListener != null) {
+                messageListener.onError(
+                    "Pairing code must contain 6 digits"
+                );
+            }
             return;
         }
 
-        synchronized (lock) {
+        listener = messageListener;
+        paired = false;
 
-            if (socket != null) {
-                messageListener.onError(
-                    "A connection is already active"
-                );
-                return;
-            }
+        Request request = new Request.Builder()
+            .url("wss://" + ip + ":8765")
+            .build();
 
-            listener = messageListener;
-            paired = false;
+        socket = client.newWebSocket(
+            request,
+            new WebSocketListener() {
 
-            Request request = new Request.Builder()
-                .url("wss://" + ip + ":8765")
-                .build();
+                @Override
+                public void onOpen(
+                    WebSocket webSocket,
+                    Response response
+                ) {
 
-            try {
-
-                socket = client.newWebSocket(
-                    request,
-                    createWebSocketListener(pairingCode)
-                );
-
-            } catch (Exception error) {
-
-                socket = null;
-                listener = null;
-
-                messageListener.onError(
-                    error.getMessage() == null
-                        ? "Could not start connection"
-                        : error.getMessage()
-                );
-            }
-        }
-    }
-
-    private boolean isValidIPv4(String ip) {
-
-        if (!IPV4_PATTERN.matcher(ip).matches()) {
-            return false;
-        }
-
-        String[] parts = ip.split("\\.");
-
-        if (parts.length != 4) {
-            return false;
-        }
-
-        try {
-
-            for (String part : parts) {
-
-                int value = Integer.parseInt(part);
-
-                if (value < 0 || value > 255) {
-                    return false;
-                }
-            }
-
-            return true;
-
-        } catch (NumberFormatException error) {
-            return false;
-        }
-    }
-
-    private WebSocketListener createWebSocketListener(
-        String pairingCode
-    ) {
-
-        return new WebSocketListener() {
-
-            @Override
-            public void onOpen(
-                WebSocket webSocket,
-                Response response
-            ) {
-
-                if (!isCurrentSocket(webSocket)) {
-                    webSocket.close(
-                        1000,
-                        "Connection replaced"
-                    );
-                    return;
-                }
-
-                MessageListener currentListener = listener;
-
-                if (currentListener != null) {
-                    currentListener.onConnected();
-                }
-
-                JSONObject pairing = new JSONObject();
-
-                try {
-
-                    pairing.put(
-                        "type",
-                        "PAIR_REQUEST"
-                    );
-
-                    pairing.put(
-                        "version",
-                        PROTOCOL_VERSION
-                    );
-
-                    pairing.put(
-                        "code",
-                        pairingCode
-                    );
-
-                } catch (JSONException error) {
-
-                    reportError(
-                        "Could not create pairing request"
-                    );
-
-                    webSocket.close(
-                        1000,
-                        "Invalid pairing request"
-                    );
-
-                    return;
-                }
-
-                if (!webSocket.send(pairing.toString())) {
-
-                    reportError(
-                        "Could not send pairing request"
-                    );
-
-                    webSocket.close(
-                        1001,
-                        "Pairing request failed"
-                    );
-                }
-            }
-
-            @Override
-            public void onMessage(
-                WebSocket webSocket,
-                String text
-            ) {
-
-                if (!isCurrentSocket(webSocket)) {
-                    return;
-                }
-
-                try {
-
-                    JSONObject message =
-                        new JSONObject(text);
-
-                    if (message.optInt(
-                        "version", -1
-                    ) != PROTOCOL_VERSION) {
-
-                        throw new JSONException(
-                            "Unsupported protocol version"
-                        );
-                    }
-
-                    String type =
-                        message.optString("type", "");
-
-                    if (type.isEmpty()) {
-                        throw new JSONException(
-                            "Missing message type"
-                        );
-                    }
-
-                    switch (type) {
-
-                        case "SERVER_INFO":
-                        case "PAIR_PENDING":
-                        case "PAIR_APPROVED":
-                            break;
-
-                        case "SESSION_READY":
-                            paired = true;
-                            break;
-
-                        case "PAIR_REJECTED":
-                            paired = false;
-                            break;
-
-                        case "DISCONNECT":
-                            paired = false;
-                            break;
-
-                        default:
-                            throw new JSONException(
-                                "Unknown message type"
-                            );
-                    }
-
-                    MessageListener currentListener =
-                        listener;
+                    MessageListener currentListener = listener;
 
                     if (currentListener != null) {
-                        currentListener.onMessage(message);
+                        currentListener.onConnected();
                     }
 
-                    if ("DISCONNECT".equals(type)) {
+                    JSONObject pairing = new JSONObject();
+
+                    try {
+                        pairing.put("type", "PAIR_REQUEST");
+                        pairing.put("version", PROTOCOL_VERSION);
+                        pairing.put("code", pairingCode);
+
+                    } catch (JSONException error) {
+                        reportError(
+                            "Could not create pairing request"
+                        );
+
                         webSocket.close(
                             1000,
-                            "Server requested disconnect"
+                            "Invalid pairing request"
                         );
+                        return;
                     }
 
-                } catch (JSONException error) {
+                    if (!webSocket.send(pairing.toString())) {
+                        reportError("Could not send pairing request");
 
-                    reportError(
-                        "Invalid server message"
-                    );
-
-                    webSocket.close(
-                        1002,
-                        "Invalid protocol message"
-                    );
-                }
-            }
-
-            @Override
-            public void onClosing(
-                WebSocket webSocket,
-                int code,
-                String reason
-            ) {
-
-                webSocket.close(code, reason);
-            }
-
-            @Override
-            public void onFailure(
-                WebSocket webSocket,
-                Throwable error,
-                Response response
-            ) {
-
-                if (!clearSocketIfCurrent(webSocket)) {
-                    return;
+                        webSocket.close(
+                            1001,
+                            "Pairing request failed"
+                        );
+                    }
                 }
 
-                paired = false;
+                @Override
+                public void onMessage(
+                    WebSocket webSocket,
+                    String text
+                ) {
 
-                reportError(
-                    error.getMessage() == null
-                        ? "Connection failed"
-                        : error.getMessage()
-                );
+                    try {
 
-                MessageListener currentListener = listener;
+                        if (text == null ||
+                            text.getBytes(StandardCharsets.UTF_8).length
+                                > MAX_MESSAGE_SIZE) {
 
-                if (currentListener != null) {
-                    currentListener.onDisconnected();
+                            throw new JSONException(
+                                "Message too large"
+                            );
+                        }
+
+                        JSONObject message = new JSONObject(text);
+
+                        if (message.getInt("version")
+                                != PROTOCOL_VERSION) {
+
+                            throw new JSONException(
+                                "Unsupported protocol version"
+                            );
+                        }
+
+                        String type = message.getString("type");
+
+                        if (!isValidServerMessage(type)) {
+                            throw new JSONException(
+                                "Unknown server message"
+                            );
+                        }
+
+                        if ("SESSION_READY".equals(type)) {
+                            paired = true;
+                        }
+
+                        if ("PAIR_REJECTED".equals(type) ||
+                            "DISCONNECT".equals(type)) {
+                            paired = false;
+                        }
+
+                        MessageListener currentListener = listener;
+
+                        if (currentListener != null) {
+                            currentListener.onMessage(message);
+                        }
+
+                    } catch (JSONException error) {
+
+                        reportError(
+                            "Invalid or unsupported server message"
+                        );
+
+                        webSocket.close(
+                            1002,
+                            "Protocol error"
+                        );
+                    }
+                }
+
+                @Override
+                public void onFailure(
+                    WebSocket webSocket,
+                    Throwable error,
+                    Response response
+                ) {
+
+                    if (socket == webSocket) {
+                        paired = false;
+                        socket = null;
+
+                        reportError(
+                            error.getMessage() == null
+                                ? "Connection failed"
+                                : error.getMessage()
+                        );
+
+                        MessageListener currentListener = listener;
+
+                        if (currentListener != null) {
+                            currentListener.onDisconnected();
+                        }
+                    }
+                }
+
+                @Override
+                public void onClosed(
+                    WebSocket webSocket,
+                    int code,
+                    String reason
+                ) {
+
+                    if (socket == webSocket) {
+                        paired = false;
+                        socket = null;
+
+                        MessageListener currentListener = listener;
+
+                        if (currentListener != null) {
+                            currentListener.onDisconnected();
+                        }
+                    }
                 }
             }
-
-            @Override
-            public void onClosed(
-                WebSocket webSocket,
-                int code,
-                String reason
-            ) {
-
-                if (!clearSocketIfCurrent(webSocket)) {
-                    return;
-                }
-
-                paired = false;
-
-                MessageListener currentListener = listener;
-
-                if (currentListener != null) {
-                    currentListener.onDisconnected();
-                }
-            }
-        };
-    }
-
-    private boolean isCurrentSocket(WebSocket candidate) {
-
-        return socket == candidate;
-    }
-
-    private boolean clearSocketIfCurrent(
-        WebSocket candidate
-    ) {
-
-        synchronized (lock) {
-
-            if (socket != candidate) {
-                return false;
-            }
-
-            socket = null;
-            paired = false;
-
-            return true;
-        }
+        );
     }
 
     public boolean isPaired() {
@@ -481,10 +335,6 @@ public class PhoneBridgeClient {
             return false;
         }
 
-        if (type == null || type.trim().isEmpty()) {
-            return false;
-        }
-
         try {
 
             JSONObject message = new JSONObject();
@@ -493,12 +343,9 @@ public class PhoneBridgeClient {
             message.put("version", PROTOCOL_VERSION);
 
             if (data != null) {
-
-                java.util.Iterator<String> keys =
-                    data.keys();
+                java.util.Iterator<String> keys = data.keys();
 
                 while (keys.hasNext()) {
-
                     String key = keys.next();
 
                     if ("type".equals(key) ||
@@ -506,16 +353,18 @@ public class PhoneBridgeClient {
                         continue;
                     }
 
-                    message.put(
-                        key,
-                        data.get(key)
-                    );
+                    message.put(key, data.get(key));
                 }
             }
 
-            return currentSocket.send(
-                message.toString()
-            );
+            String encoded = message.toString();
+
+            if (encoded.getBytes(StandardCharsets.UTF_8).length
+                    > MAX_MESSAGE_SIZE) {
+                return false;
+            }
+
+            return currentSocket.send(encoded);
 
         } catch (JSONException error) {
             return false;
@@ -533,7 +382,6 @@ public class PhoneBridgeClient {
         if (jpegFrame == null ||
             jpegFrame.length < 4 ||
             jpegFrame.length > MAX_FRAME_SIZE) {
-
             return false;
         }
 
@@ -551,9 +399,7 @@ public class PhoneBridgeClient {
             return false;
         }
 
-        return currentSocket.send(
-            ByteString.of(jpegFrame)
-        );
+        return currentSocket.send(ByteString.of(jpegFrame));
     }
 
     private void reportError(String error) {
@@ -565,26 +411,20 @@ public class PhoneBridgeClient {
         }
     }
 
-    public void disconnect() {
+    public synchronized void disconnect() {
 
-        WebSocket currentSocket;
+        paired = false;
 
-        synchronized (lock) {
-
-            paired = false;
-
-            currentSocket = socket;
-            socket = null;
-
-            listener = null;
-        }
+        WebSocket currentSocket = socket;
+        socket = null;
 
         if (currentSocket != null) {
-
             currentSocket.close(
                 1000,
                 "User disconnected"
             );
         }
+
+        listener = null;
     }
 }
