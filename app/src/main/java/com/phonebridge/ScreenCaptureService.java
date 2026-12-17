@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 
@@ -24,16 +25,17 @@ public class ScreenCaptureService extends Service {
 
     public static final String EXTRA_IP = "ip";
     public static final String EXTRA_CODE = "code";
-
     public static final String EXTRA_MESSAGE = "message";
     public static final String EXTRA_COLOR = "color";
 
     private static final String CHANNEL_ID =
-        "phone_bridge_service";
+        "phone_bridge_connection";
 
     private static final int NOTIFICATION_ID = 1001;
 
     private PhoneBridgeClient bridgeClient;
+
+    private volatile boolean stopping = false;
 
     @Override
     public void onCreate() {
@@ -56,6 +58,7 @@ public class ScreenCaptureService extends Service {
         String action = intent.getAction();
 
         if (ACTION_DISCONNECT.equals(action)) {
+            stopping = true;
             disconnectClient();
             stopForeground(true);
             stopSelf();
@@ -73,15 +76,46 @@ public class ScreenCaptureService extends Service {
                 return START_NOT_STICKY;
             }
 
-            startForeground(
-                NOTIFICATION_ID,
-                createNotification("در حال اتصال...")
-            );
+            stopping = false;
+
+            try {
+                startConnectionForeground();
+            } catch (Exception error) {
+                sendStatus(
+                    "خطا در راه‌اندازی سرویس: " +
+                    error.getMessage(),
+                    0
+                );
+                stopSelf();
+                return START_NOT_STICKY;
+            }
 
             connectClient(ip, code);
         }
 
         return START_NOT_STICKY;
+    }
+
+    private void startConnectionForeground() {
+
+        Notification notification =
+            createNotification("در حال اتصال به لپ‌تاپ...");
+
+        if (Build.VERSION.SDK_INT >= 29) {
+
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            );
+
+        } else {
+
+            startForeground(
+                NOTIFICATION_ID,
+                notification
+            );
+        }
     }
 
     private void connectClient(String ip, String code) {
@@ -90,17 +124,23 @@ public class ScreenCaptureService extends Service {
 
         try {
 
-            bridgeClient = new PhoneBridgeClient(this);
+            PhoneBridgeClient newClient =
+                new PhoneBridgeClient(getApplicationContext());
 
-            PhoneBridgeClient currentClient = bridgeClient;
+            bridgeClient = newClient;
 
-            currentClient.connect(
+            newClient.connect(
                 ip,
                 code,
                 new PhoneBridgeClient.MessageListener() {
 
                     @Override
                     public void onConnected() {
+
+                        if (bridgeClient != newClient || stopping) {
+                            return;
+                        }
+
                         sendStatus(
                             "ارتباط اولیه برقرار شد",
                             1
@@ -110,20 +150,36 @@ public class ScreenCaptureService extends Service {
                     @Override
                     public void onMessage(JSONObject message) {
 
-                        String type = message.optString(
-                            "type", ""
-                        );
+                        if (bridgeClient != newClient || stopping) {
+                            return;
+                        }
+
+                        String type =
+                            message.optString("type", "");
 
                         switch (type) {
 
                             case "PAIR_PENDING":
+
                                 sendStatus(
                                     "منتظر تأیید ویندوز...",
+                                    1
+                                );
+                                updateNotification(
+                                    "منتظر تأیید ویندوز..."
+                                );
+                                break;
+
+                            case "PAIR_APPROVED":
+
+                                sendStatus(
+                                    "درخواست جفت‌سازی تأیید شد",
                                     1
                                 );
                                 break;
 
                             case "SESSION_READY":
+
                                 sendStatus(
                                     "اتصال برقرار است",
                                     2
@@ -134,17 +190,29 @@ public class ScreenCaptureService extends Service {
                                 break;
 
                             case "PAIR_REJECTED":
+
                                 sendStatus(
                                     "درخواست اتصال رد شد",
                                     0
                                 );
-                                disconnectClient();
+
+                                newClient.disconnect();
+
+                                if (bridgeClient == newClient) {
+                                    bridgeClient = null;
+                                }
+
                                 break;
                         }
                     }
 
                     @Override
                     public void onError(String error) {
+
+                        if (bridgeClient != newClient || stopping) {
+                            return;
+                        }
+
                         sendStatus(
                             "خطا: " + error,
                             0
@@ -153,9 +221,20 @@ public class ScreenCaptureService extends Service {
 
                     @Override
                     public void onDisconnected() {
+
+                        if (bridgeClient != newClient || stopping) {
+                            return;
+                        }
+
+                        bridgeClient = null;
+
                         sendStatus(
                             "اتصال قطع شد",
                             0
+                        );
+
+                        updateNotification(
+                            "اتصال قطع شده است"
                         );
                     }
                 }
@@ -164,8 +243,7 @@ public class ScreenCaptureService extends Service {
         } catch (Exception error) {
 
             sendStatus(
-                "خطا در راه‌اندازی: " +
-                error.getMessage(),
+                "خطا در اتصال: " + error.getMessage(),
                 0
             );
 
@@ -176,6 +254,7 @@ public class ScreenCaptureService extends Service {
     private void disconnectClient() {
 
         PhoneBridgeClient oldClient = bridgeClient;
+
         bridgeClient = null;
 
         if (oldClient != null) {
@@ -197,12 +276,12 @@ public class ScreenCaptureService extends Service {
 
     private void createNotificationChannel() {
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= 26) {
 
             NotificationChannel channel =
                 new NotificationChannel(
                     CHANNEL_ID,
-                    "PHONE BRIDGE",
+                    "PHONE BRIDGE Connection",
                     NotificationManager.IMPORTANCE_LOW
                 );
 
@@ -223,7 +302,7 @@ public class ScreenCaptureService extends Service {
 
         Notification.Builder builder;
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= 26) {
             builder = new Notification.Builder(
                 this,
                 CHANNEL_ID
@@ -249,6 +328,7 @@ public class ScreenCaptureService extends Service {
                 getSystemService(NOTIFICATION_SERVICE);
 
         if (manager != null) {
+
             manager.notify(
                 NOTIFICATION_ID,
                 createNotification(message)
@@ -258,7 +338,10 @@ public class ScreenCaptureService extends Service {
 
     @Override
     public void onDestroy() {
+
+        stopping = true;
         disconnectClient();
+
         super.onDestroy();
     }
 
