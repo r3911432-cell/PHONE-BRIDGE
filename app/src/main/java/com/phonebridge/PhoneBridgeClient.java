@@ -11,6 +11,7 @@ import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -18,6 +19,7 @@ import javax.net.ssl.X509TrustManager;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
@@ -28,6 +30,13 @@ public class PhoneBridgeClient {
     private static final String FINGERPRINT =
         "f655bf2f3816eb3636753257b0a6e50fdffe6a811f14f243e3ef643aff5ef744";
 
+    private static final Pattern IPV4_PATTERN = Pattern.compile(
+        "^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\." +
+        "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\." +
+        "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\." +
+        "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$"
+    );
+
     public interface MessageListener {
         void onMessage(JSONObject message);
         void onError(String error);
@@ -36,8 +45,11 @@ public class PhoneBridgeClient {
     }
 
     private final OkHttpClient client;
+
     private WebSocket socket;
     private MessageListener listener;
+
+    private volatile boolean paired = false;
 
     public PhoneBridgeClient(Context context) throws Exception {
 
@@ -48,6 +60,7 @@ public class PhoneBridgeClient {
 
         try (InputStream input =
                  context.getAssets().open("server.crt")) {
+
             certificate = factory.generateCertificate(input);
         }
 
@@ -71,7 +84,10 @@ public class PhoneBridgeClient {
         );
 
         store.load(null, null);
-        store.setCertificateEntry("phonebridge", certificate);
+        store.setCertificateEntry(
+            "phonebridge",
+            certificate
+        );
 
         TrustManagerFactory trustFactory =
             TrustManagerFactory.getInstance(
@@ -87,7 +103,9 @@ public class PhoneBridgeClient {
 
         sslContext.init(
             null,
-            new javax.net.ssl.TrustManager[]{trustManager},
+            new javax.net.ssl.TrustManager[]{
+                trustManager
+            },
             null
         );
 
@@ -101,9 +119,41 @@ public class PhoneBridgeClient {
 
     public void connect(
         String ip,
+        String pairingCode,
         MessageListener messageListener
     ) {
+
+        if (socket != null) {
+            if (listener != null) {
+                listener.onError(
+                    "A connection is already active"
+                );
+            }
+            return;
+        }
+
+        if (ip == null || !IPV4_PATTERN.matcher(ip).matches()) {
+            if (messageListener != null) {
+                messageListener.onError(
+                    "Invalid IPv4 address"
+                );
+            }
+            return;
+        }
+
+        if (pairingCode == null ||
+            !pairingCode.matches("\\d{6}")) {
+
+            if (messageListener != null) {
+                messageListener.onError(
+                    "Pairing code must contain 6 digits"
+                );
+            }
+            return;
+        }
+
         listener = messageListener;
+        paired = false;
 
         Request request = new Request.Builder()
             .url("wss://" + ip + ":8765")
@@ -116,10 +166,51 @@ public class PhoneBridgeClient {
                 @Override
                 public void onOpen(
                     WebSocket webSocket,
-                    okhttp3.Response response
+                    Response response
                 ) {
+
                     if (listener != null) {
                         listener.onConnected();
+                    }
+
+                    JSONObject pairing = new JSONObject();
+
+                    try {
+                        pairing.put(
+                            "type",
+                            "PAIR_REQUEST"
+                        );
+
+                        pairing.put(
+                            "version",
+                            PROTOCOL_VERSION
+                        );
+
+                        pairing.put(
+                            "code",
+                            pairingCode
+                        );
+
+                    } catch (JSONException error) {
+                        reportError(
+                            "Could not create pairing request"
+                        );
+                        webSocket.close(
+                            1000,
+                            "Invalid pairing request"
+                        );
+                        return;
+                    }
+
+                    if (!webSocket.send(pairing.toString())) {
+                        reportError(
+                            "Could not send pairing request"
+                        );
+
+                        webSocket.close(
+                            1001,
+                            "Pairing request failed"
+                        );
                     }
                 }
 
@@ -128,15 +219,28 @@ public class PhoneBridgeClient {
                     WebSocket webSocket,
                     String text
                 ) {
+
                     try {
                         JSONObject message =
                             new JSONObject(text);
 
                         if (message.optInt("version", -1)
                                 != PROTOCOL_VERSION) {
+
                             throw new JSONException(
                                 "Unsupported protocol version"
                             );
+                        }
+
+                        String type =
+                            message.optString("type", "");
+
+                        if ("SESSION_READY".equals(type)) {
+                            paired = true;
+                        }
+
+                        if ("PAIR_REJECTED".equals(type)) {
+                            paired = false;
                         }
 
                         if (listener != null) {
@@ -144,11 +248,9 @@ public class PhoneBridgeClient {
                         }
 
                     } catch (JSONException error) {
-                        if (listener != null) {
-                            listener.onError(
-                                "Invalid server message"
-                            );
-                        }
+                        reportError(
+                            "Invalid server message"
+                        );
                     }
                 }
 
@@ -156,14 +258,20 @@ public class PhoneBridgeClient {
                 public void onFailure(
                     WebSocket webSocket,
                     Throwable error,
-                    okhttp3.Response response
+                    Response response
                 ) {
+
+                    paired = false;
+                    socket = null;
+
+                    reportError(
+                        error.getMessage() == null
+                            ? "Connection failed"
+                            : error.getMessage()
+                    );
+
                     if (listener != null) {
-                        listener.onError(
-                            error.getMessage() == null
-                                ? "Connection failed"
-                                : error.getMessage()
-                        );
+                        listener.onDisconnected();
                     }
                 }
 
@@ -173,6 +281,10 @@ public class PhoneBridgeClient {
                     int code,
                     String reason
                 ) {
+
+                    paired = false;
+                    socket = null;
+
                     if (listener != null) {
                         listener.onDisconnected();
                     }
@@ -181,11 +293,16 @@ public class PhoneBridgeClient {
         );
     }
 
+    public boolean isPaired() {
+        return paired;
+    }
+
     public boolean sendMessage(
         String type,
         JSONObject data
     ) {
-        if (socket == null) {
+
+        if (socket == null || !paired) {
             return false;
         }
 
@@ -202,12 +319,15 @@ public class PhoneBridgeClient {
                 while (keys.hasNext()) {
                     String key = keys.next();
 
-                    if (key.equals("type")
-                            || key.equals("version")) {
+                    if ("type".equals(key) ||
+                        "version".equals(key)) {
                         continue;
                     }
 
-                    message.put(key, data.get(key));
+                    message.put(
+                        key,
+                        data.get(key)
+                    );
                 }
             }
 
@@ -218,9 +338,22 @@ public class PhoneBridgeClient {
         }
     }
 
+    private void reportError(String error) {
+        if (listener != null) {
+            listener.onError(error);
+        }
+    }
+
     public void disconnect() {
+
+        paired = false;
+
         if (socket != null) {
-            socket.close(1000, "User disconnected");
+            socket.close(
+                1000,
+                "User disconnected"
+            );
+
             socket = null;
         }
     }
