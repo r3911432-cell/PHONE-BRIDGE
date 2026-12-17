@@ -3,6 +3,12 @@ package com.phonebridge;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -18,18 +24,61 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
-
 public class MainActivity extends Activity {
 
     private LinearLayout root;
     private TextView status;
     private Button connectButton;
-
-    private PhoneBridgeClient bridgeClient;
+    private Button disconnectButton;
 
     private final int blue = Color.rgb(35, 170, 255);
     private final int purple = Color.rgb(145, 85, 255);
+    private final int red = Color.rgb(220, 65, 85);
+
+    private boolean receiverRegistered = false;
+
+    private static final int NOTIFICATION_PERMISSION_CODE = 100;
+
+    private String pendingIp;
+    private String pendingCode;
+
+    private final BroadcastReceiver statusReceiver =
+        new BroadcastReceiver() {
+
+            @Override
+            public void onReceive(Context context, Intent intent) {
+
+                String message = intent.getStringExtra(
+                    ScreenCaptureService.EXTRA_MESSAGE
+                );
+
+                int colorCode = intent.getIntExtra(
+                    ScreenCaptureService.EXTRA_COLOR, 0
+                );
+
+                if (message == null) return;
+
+                int color;
+
+                if (colorCode == 2) {
+                    color = Color.rgb(80, 220, 140);
+                } else if (colorCode == 1) {
+                    color = Color.rgb(255, 190, 80);
+                } else {
+                    color = Color.rgb(255, 110, 130);
+                }
+
+                setStatus("●  " + message, color);
+
+                if (colorCode == 0) {
+                    connectButton.setEnabled(true);
+                    disconnectButton.setEnabled(false);
+                } else {
+                    connectButton.setEnabled(false);
+                    disconnectButton.setEnabled(true);
+                }
+            }
+        };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -37,6 +86,8 @@ public class MainActivity extends Activity {
 
         getWindow().setStatusBarColor(Color.rgb(10, 13, 28));
         getWindow().setNavigationBarColor(Color.rgb(10, 13, 28));
+
+        registerStatusReceiver();
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.rgb(10, 13, 28));
@@ -79,7 +130,7 @@ public class MainActivity extends Activity {
         connection.addView(status);
 
         TextView detail = text(
-            "هنوز هیچ گوشی‌ای متصل نشده است.",
+            "وضعیت ارتباط با لپ‌تاپ",
             13, Color.LTGRAY
         );
         connection.addView(detail);
@@ -87,7 +138,17 @@ public class MainActivity extends Activity {
         connectButton = button("اتصال به لپ‌تاپ  +", blue);
         connection.addView(connectButton);
 
-        connectButton.setOnClickListener(v -> showPairDialog());
+        connectButton.setOnClickListener(
+            v -> showPairDialog()
+        );
+
+        disconnectButton = button("قطع اتصال", red);
+        disconnectButton.setEnabled(false);
+        connection.addView(disconnectButton);
+
+        disconnectButton.setOnClickListener(
+            v -> disconnectFromLaptop()
+        );
 
         root.addView(connection);
 
@@ -100,30 +161,20 @@ public class MainActivity extends Activity {
 
         space(12);
 
-        addFeature(
-            "▣", "نمایش صفحه گوشی",
-            "تصویر زنده گوشی روی کامپیوتر", blue
-        );
+        addFeature("▣", "نمایش صفحه گوشی",
+            "تصویر زنده گوشی روی کامپیوتر", blue);
 
-        addFeature(
-            "⌁", "کنترل لمسی",
-            "کنترل گوشی با موس و کیبورد", purple
-        );
+        addFeature("⌁", "کنترل لمسی",
+            "کنترل گوشی با موس و کیبورد", purple);
 
-        addFeature(
-            "♫", "انتقال صدا",
-            "پخش صدای گوشی روی لپ‌تاپ", blue
-        );
+        addFeature("♫", "انتقال صدا",
+            "پخش صدای گوشی روی لپ‌تاپ", blue);
 
-        addFeature(
-            "⇄", "انتقال فایل",
-            "ارسال و دریافت فایل‌ها", purple
-        );
+        addFeature("⇄", "انتقال فایل",
+            "ارسال و دریافت فایل‌ها", purple);
 
-        addFeature(
-            "♧", "اعلان‌ها",
-            "مشاهده اعلان‌ها با اجازه کاربر", blue
-        );
+        addFeature("♧", "اعلان‌ها",
+            "مشاهده اعلان‌ها با اجازه کاربر", blue);
 
         space(22);
 
@@ -137,19 +188,26 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
-    private void showPairDialog() {
+    private void registerStatusReceiver() {
 
-        if (bridgeClient != null &&
-            bridgeClient.isPaired()) {
+        IntentFilter filter = new IntentFilter(
+            ScreenCaptureService.ACTION_STATUS
+        );
 
-            Toast.makeText(
-                this,
-                "اتصال در حال حاضر برقرار است",
-                Toast.LENGTH_SHORT
-            ).show();
-
-            return;
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(
+                statusReceiver,
+                filter,
+                Context.RECEIVER_NOT_EXPORTED
+            );
+        } else {
+            registerReceiver(statusReceiver, filter);
         }
+
+        receiverRegistered = true;
+    }
+
+    private void showPairDialog() {
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -178,7 +236,6 @@ public class MainActivity extends Activity {
             InputType.TYPE_CLASS_TEXT |
             InputType.TYPE_TEXT_VARIATION_URI
         );
-
         layout.addView(ipInput);
 
         EditText codeInput = new EditText(this);
@@ -197,7 +254,6 @@ public class MainActivity extends Activity {
 
         codeParams.topMargin = dp(12);
         codeInput.setLayoutParams(codeParams);
-
         layout.addView(codeInput);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
@@ -233,167 +289,113 @@ public class MainActivity extends Activity {
                 }
 
                 dialog.dismiss();
-                startConnection(ip, code);
+                requestNotificationPermission(ip, code);
             });
         });
 
         dialog.show();
     }
 
+    private void requestNotificationPermission(
+        String ip,
+        String code
+    ) {
+
+        pendingIp = ip;
+        pendingCode = code;
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(
+                "android.permission.POST_NOTIFICATIONS"
+            ) != PackageManager.PERMISSION_GRANTED) {
+
+            requestPermissions(
+                new String[]{
+                    "android.permission.POST_NOTIFICATIONS"
+                },
+                NOTIFICATION_PERMISSION_CODE
+            );
+
+        } else {
+            startConnection(ip, code);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+        int requestCode,
+        String[] permissions,
+        int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults
+        );
+
+        if (requestCode == NOTIFICATION_PERMISSION_CODE) {
+
+            String ip = pendingIp;
+            String code = pendingCode;
+
+            pendingIp = null;
+            pendingCode = null;
+
+            if (ip != null && code != null) {
+
+                if (grantResults.length > 0 &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+
+                    startConnection(ip, code);
+
+                } else {
+
+                    Toast.makeText(
+                        this,
+                        "اجازه اعلان داده نشد؛ اتصال همچنان درخواست می‌شود.",
+                        Toast.LENGTH_LONG
+                    ).show();
+
+                    startConnection(ip, code);
+                }
+            }
+        }
+    }
+
     private void startConnection(String ip, String code) {
+
+        setStatus(
+            "●  در حال اتصال...",
+            Color.rgb(255, 190, 80)
+        );
+
+        connectButton.setEnabled(false);
+        disconnectButton.setEnabled(true);
+
+        Intent intent = new Intent(
+            this,
+            ScreenCaptureService.class
+        );
+
+        intent.setAction(ScreenCaptureService.ACTION_CONNECT);
+        intent.putExtra(ScreenCaptureService.EXTRA_IP, ip);
+        intent.putExtra(ScreenCaptureService.EXTRA_CODE, code);
 
         try {
 
-            releaseClient();
-
-            PhoneBridgeClient newClient =
-                new PhoneBridgeClient(this);
-
-            bridgeClient = newClient;
-
-            // Make the active client available to other app components.
-            BridgeSession.setClient(newClient);
-
-            setStatus(
-                "●  در حال اتصال...",
-                Color.rgb(255, 190, 80)
-            );
-
-            connectButton.setEnabled(false);
-
-            newClient.connect(
-                ip,
-                code,
-                new PhoneBridgeClient.MessageListener() {
-
-                    @Override
-                    public void onConnected() {
-                        runOnUiThread(() -> {
-                            setStatus(
-                                "●  ارتباط اولیه برقرار شد",
-                                blue
-                            );
-                        });
-                    }
-
-                    @Override
-                    public void onMessage(JSONObject message) {
-
-                        String type = message.optString(
-                            "type", ""
-                        );
-
-                        runOnUiThread(() -> {
-
-                            switch (type) {
-
-                                case "PAIR_PENDING":
-
-                                    setStatus(
-                                        "●  منتظر تأیید ویندوز...",
-                                        Color.rgb(255, 190, 80)
-                                    );
-                                    break;
-
-                                case "PAIR_APPROVED":
-
-                                    setStatus(
-                                        "●  درخواست تأیید شد",
-                                        blue
-                                    );
-                                    break;
-
-                                case "SESSION_READY":
-
-                                    setStatus(
-                                        "●  اتصال برقرار است",
-                                        Color.rgb(80, 220, 140)
-                                    );
-
-                                    Toast.makeText(
-                                        MainActivity.this,
-                                        "گوشی با موفقیت جفت شد!",
-                                        Toast.LENGTH_LONG
-                                    ).show();
-                                    break;
-
-                                case "PAIR_REJECTED":
-
-                                    setStatus(
-                                        "●  درخواست اتصال رد شد",
-                                        Color.rgb(255, 110, 130)
-                                    );
-
-                                    Toast.makeText(
-                                        MainActivity.this,
-                                        "درخواست اتصال پذیرفته نشد",
-                                        Toast.LENGTH_LONG
-                                    ).show();
-
-                                    newClient.disconnect();
-                                    break;
-
-                                case "SERVER_INFO":
-                                    break;
-
-                                default:
-                                    break;
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onError(String error) {
-
-                        runOnUiThread(() -> {
-
-                            setStatus(
-                                "●  خطا در اتصال",
-                                Color.rgb(255, 110, 130)
-                            );
-
-                            connectButton.setEnabled(true);
-
-                            Toast.makeText(
-                                MainActivity.this,
-                                error,
-                                Toast.LENGTH_LONG
-                            ).show();
-                        });
-                    }
-
-                    @Override
-                    public void onDisconnected() {
-
-                        BridgeSession.clearClient(newClient);
-
-                        runOnUiThread(() -> {
-
-                            if (bridgeClient == newClient) {
-                                bridgeClient = null;
-                            }
-
-                            setStatus(
-                                "●  قطع اتصال",
-                                Color.rgb(255, 110, 130)
-                            );
-
-                            connectButton.setEnabled(true);
-                        });
-                    }
-                }
-            );
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
 
         } catch (Exception error) {
 
-            releaseClient();
+            connectButton.setEnabled(true);
+            disconnectButton.setEnabled(false);
 
             setStatus(
-                "●  خطا در راه‌اندازی",
+                "●  خطا در شروع سرویس",
                 Color.rgb(255, 110, 130)
             );
-
-            connectButton.setEnabled(true);
 
             Toast.makeText(
                 this,
@@ -403,20 +405,38 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void releaseClient() {
+    private void disconnectFromLaptop() {
 
-        PhoneBridgeClient oldClient = bridgeClient;
+        setStatus(
+            "●  در حال قطع اتصال...",
+            Color.rgb(255, 190, 80)
+        );
 
-        bridgeClient = null;
+        disconnectButton.setEnabled(false);
 
-        if (oldClient != null) {
-            BridgeSession.clearClient(oldClient);
-            oldClient.disconnect();
+        Intent intent = new Intent(
+            this,
+            ScreenCaptureService.class
+        );
+
+        intent.setAction(
+            ScreenCaptureService.ACTION_DISCONNECT
+        );
+
+        try {
+            startService(intent);
+        } catch (Exception error) {
+
+            connectButton.setEnabled(true);
+
+            setStatus(
+                "●  خطا در قطع اتصال",
+                Color.rgb(255, 110, 130)
+            );
         }
     }
 
     private void setStatus(String message, int color) {
-
         if (status != null) {
             status.setText(message);
             status.setTextColor(color);
@@ -529,25 +549,20 @@ public class MainActivity extends Activity {
     }
 
     private void space(int height) {
-
         View v = new View(this);
-
         root.addView(v, new LinearLayout.LayoutParams(
             1, dp(height)
         ));
     }
 
     private void spaceIn(LinearLayout box, int height) {
-
         View v = new View(this);
-
         box.addView(v, new LinearLayout.LayoutParams(
             1, dp(height)
         ));
     }
 
     private int dp(int value) {
-
         return (int) (
             value * getResources()
                 .getDisplayMetrics().density
@@ -557,7 +572,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
 
-        releaseClient();
+        if (receiverRegistered) {
+            unregisterReceiver(statusReceiver);
+            receiverRegistered = false;
+        }
 
         super.onDestroy();
     }
