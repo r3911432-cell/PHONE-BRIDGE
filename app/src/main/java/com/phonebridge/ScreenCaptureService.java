@@ -39,6 +39,8 @@ public class ScreenCaptureService extends Service {
     private volatile PhoneBridgeClient bridgeClient;
     private volatile boolean stopping = false;
 
+    private volatile int connectionStartId = 0;
+
     public static boolean isConnected() {
         return connected;
     }
@@ -88,6 +90,15 @@ public class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
 
+        if (connecting || connected) {
+            sendStatus(
+                "اتصال یا درخواست اتصال از قبل فعال است",
+                1
+            );
+
+            return START_NOT_STICKY;
+        }
+
         String ip = intent.getStringExtra(EXTRA_IP);
         String code = intent.getStringExtra(EXTRA_CODE);
 
@@ -100,19 +111,16 @@ public class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
 
-        if (connecting || connected) {
-            sendStatus("اتصال یا درخواست اتصال از قبل فعال است", 1);
-            return START_NOT_STICKY;
-        }
-
         stopping = false;
         connected = false;
         connecting = true;
 
+        connectionStartId = startId;
+
         try {
 
             startConnectionForeground();
-            connectClient(ip, code);
+            connectClient(ip, code, startId);
 
         } catch (Exception error) {
 
@@ -121,7 +129,10 @@ public class ScreenCaptureService extends Service {
             stopping = true;
 
             sendStatus(
-                "خطا در راه‌اندازی: " + error.getMessage(),
+                "خطا در راه‌اندازی: " +
+                (error.getMessage() == null
+                    ? "Unknown error"
+                    : error.getMessage()),
                 0
             );
 
@@ -156,7 +167,11 @@ public class ScreenCaptureService extends Service {
         }
     }
 
-    private void connectClient(String ip, String code) {
+    private void connectClient(
+        String ip,
+        String code,
+        int startId
+    ) {
 
         disconnectClient();
 
@@ -231,15 +246,23 @@ public class ScreenCaptureService extends Service {
 
                         case "PAIR_REJECTED":
 
-                            connected = false;
-                            connecting = false;
-
                             sendStatus(
                                 "درخواست اتصال رد شد",
                                 0
                             );
 
-                            finishConnection(client);
+                            finishConnection(client, startId);
+
+                            break;
+
+                        case "DISCONNECT":
+
+                            sendStatus(
+                                "سرور اتصال را قطع کرد",
+                                0
+                            );
+
+                            finishConnection(client, startId);
 
                             break;
                     }
@@ -250,15 +273,12 @@ public class ScreenCaptureService extends Service {
 
                     if (!isCurrent(client)) return;
 
-                    connected = false;
-                    connecting = false;
-
                     sendStatus(
                         "خطا: " + error,
                         0
                     );
 
-                    finishConnection(client);
+                    finishConnection(client, startId);
                 }
 
                 @Override
@@ -266,15 +286,12 @@ public class ScreenCaptureService extends Service {
 
                     if (!isCurrent(client)) return;
 
-                    connected = false;
-                    connecting = false;
-
                     sendStatus(
                         "اتصال قطع شد",
                         0
                     );
 
-                    finishConnection(client);
+                    finishConnection(client, startId);
                 }
             }
         );
@@ -285,10 +302,14 @@ public class ScreenCaptureService extends Service {
         return !stopping && bridgeClient == client;
     }
 
-    private void finishConnection(PhoneBridgeClient client) {
+    private void finishConnection(
+        PhoneBridgeClient client,
+        int startId
+    ) {
 
         if (bridgeClient != client) return;
 
+        stopping = true;
         bridgeClient = null;
 
         connected = false;
@@ -297,7 +318,9 @@ public class ScreenCaptureService extends Service {
         client.disconnect();
 
         stopForeground(true);
-        stopSelf();
+
+        // Stop only this connection's service start request.
+        stopSelf(startId);
     }
 
     private void disconnectClient() {
