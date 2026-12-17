@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.graphics.Color;
@@ -39,6 +40,16 @@ public class MainActivity extends Activity {
     private boolean receiverRegistered = false;
 
     private static final int NOTIFICATION_PERMISSION_CODE = 100;
+    private static final int SCREEN_CAPTURE_REQUEST_CODE = 200;
+
+    private static final String ACTION_START_CAPTURE =
+        "com.phonebridge.START_CAPTURE";
+
+    private static final String EXTRA_RESULT_CODE =
+        "com.phonebridge.RESULT_CODE";
+
+    private static final String EXTRA_RESULT_DATA =
+        "com.phonebridge.RESULT_DATA";
 
     private String pendingIp;
     private String pendingCode;
@@ -143,8 +154,13 @@ public class MainActivity extends Activity {
 
         space(12);
 
-        addFeature("▣", "نمایش صفحه گوشی",
-            "تصویر زنده گوشی روی کامپیوتر", blue);
+        addFeature(
+            "▣",
+            "نمایش صفحه گوشی",
+            "تصویر زنده گوشی روی کامپیوتر",
+            blue,
+            this::requestScreenCapture
+        );
 
         addFeature("⌁", "کنترل لمسی",
             "کنترل گوشی با موس و کیبورد", purple);
@@ -434,6 +450,138 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void requestScreenCapture() {
+
+        if (!ScreenCaptureService.isConnected()) {
+
+            Toast.makeText(
+                this,
+                "ابتدا به لپ‌تاپ متصل شوید",
+                Toast.LENGTH_SHORT
+            ).show();
+
+            return;
+        }
+
+        MediaProjectionManager manager =
+            (MediaProjectionManager)
+                getSystemService(
+                    Context.MEDIA_PROJECTION_SERVICE
+                );
+
+        if (manager == null) {
+
+            Toast.makeText(
+                this,
+                "امکان درخواست ضبط صفحه وجود ندارد",
+                Toast.LENGTH_LONG
+            ).show();
+
+            return;
+        }
+
+        try {
+
+            Intent captureIntent =
+                manager.createScreenCaptureIntent();
+
+            startActivityForResult(
+                captureIntent,
+                SCREEN_CAPTURE_REQUEST_CODE
+            );
+
+        } catch (Exception error) {
+
+            Toast.makeText(
+                this,
+                "خطا در درخواست ضبط صفحه: " +
+                error.getMessage(),
+                Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(
+        int requestCode,
+        int resultCode,
+        Intent data
+    ) {
+
+        super.onActivityResult(
+            requestCode,
+            resultCode,
+            data
+        );
+
+        if (requestCode != SCREEN_CAPTURE_REQUEST_CODE) {
+            return;
+        }
+
+        if (resultCode != RESULT_OK || data == null) {
+
+            Toast.makeText(
+                this,
+                "درخواست ضبط صفحه لغو شد",
+                Toast.LENGTH_SHORT
+            ).show();
+
+            return;
+        }
+
+        if (!ScreenCaptureService.isConnected()) {
+
+            Toast.makeText(
+                this,
+                "اتصال به لپ‌تاپ قطع شده است",
+                Toast.LENGTH_LONG
+            ).show();
+
+            return;
+        }
+
+        Intent serviceIntent = new Intent(
+            this,
+            ScreenCaptureService.class
+        );
+
+        serviceIntent.setAction(ACTION_START_CAPTURE);
+
+        serviceIntent.putExtra(
+            EXTRA_RESULT_CODE,
+            resultCode
+        );
+
+        serviceIntent.putExtra(
+            EXTRA_RESULT_DATA,
+            data
+        );
+
+        try {
+
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(serviceIntent);
+            } else {
+                startService(serviceIntent);
+            }
+
+            Toast.makeText(
+                this,
+                "مجوز ضبط صفحه دریافت شد",
+                Toast.LENGTH_SHORT
+            ).show();
+
+        } catch (Exception error) {
+
+            Toast.makeText(
+                this,
+                "خطا در شروع ضبط صفحه: " +
+                error.getMessage(),
+                Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
     private void disconnectFromLaptop() {
 
         showConnectionStatus(
@@ -480,6 +628,27 @@ public class MainActivity extends Activity {
         int color
     ) {
 
+        addFeature(
+            icon,
+            name,
+            description,
+            color,
+            () -> Toast.makeText(
+                this,
+                "این قابلیت هنوز پیاده‌سازی نشده است",
+                Toast.LENGTH_SHORT
+            ).show()
+        );
+    }
+
+    private void addFeature(
+        String icon,
+        String name,
+        String description,
+        int color,
+        Runnable action
+    ) {
+
         LinearLayout item = card();
         item.setOrientation(LinearLayout.HORIZONTAL);
         item.setGravity(Gravity.CENTER_VERTICAL);
@@ -506,13 +675,8 @@ public class MainActivity extends Activity {
         info.addView(desc);
         item.addView(info);
 
-        item.setOnClickListener(v ->
-            Toast.makeText(
-                this,
-                "این قابلیت هنوز پیاده‌سازی نشده است",
-                Toast.LENGTH_SHORT
-            ).show()
-        );
+        item.setClickable(true);
+        item.setOnClickListener(v -> action.run());
 
         root.addView(item);
         space(10);
