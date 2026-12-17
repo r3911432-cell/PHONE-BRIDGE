@@ -18,10 +18,15 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 public class MainActivity extends Activity {
 
     private LinearLayout root;
     private TextView status;
+    private Button connectButton;
+
+    private PhoneBridgeClient bridgeClient;
 
     private int blue = Color.rgb(35, 170, 255);
     private int purple = Color.rgb(145, 85, 255);
@@ -75,10 +80,10 @@ public class MainActivity extends Activity {
                 13, Color.LTGRAY);
         connection.addView(detail);
 
-        Button connect = button("اتصال به لپ‌تاپ  +", blue);
-        connection.addView(connect);
+        connectButton = button("اتصال به لپ‌تاپ  +", blue);
+        connection.addView(connectButton);
 
-        connect.setOnClickListener(v -> showPairDialog());
+        connectButton.setOnClickListener(v -> showPairDialog());
 
         root.addView(connection);
 
@@ -119,6 +124,18 @@ public class MainActivity extends Activity {
 
     private void showPairDialog() {
 
+        if (bridgeClient != null &&
+                bridgeClient.isPaired()) {
+
+            Toast.makeText(
+                    this,
+                    "اتصال در حال حاضر برقرار است",
+                    Toast.LENGTH_SHORT
+            ).show();
+
+            return;
+        }
+
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(dp(22), dp(18), dp(22), dp(10));
@@ -129,51 +146,249 @@ public class MainActivity extends Activity {
         layout.addView(title);
 
         TextView description = text(
-                "کد ۶ رقمی نمایش‌داده‌شده در لپ‌تاپ را وارد کنید.",
+                "آدرس IP لپ‌تاپ و کد ۶ رقمی نمایش‌داده‌شده در ویندوز را وارد کنید.",
                 14, Color.LTGRAY);
         description.setPadding(0, dp(12), 0, dp(15));
         layout.addView(description);
 
+        EditText ipInput = new EditText(this);
+        ipInput.setHint("IP لپ‌تاپ، مثال: 192.168.1.104");
+        ipInput.setTextColor(Color.WHITE);
+        ipInput.setHintTextColor(Color.GRAY);
+        ipInput.setTextSize(15);
+        ipInput.setSingleLine(true);
+        ipInput.setInputType(
+                InputType.TYPE_CLASS_TEXT |
+                InputType.TYPE_TEXT_VARIATION_URI
+        );
+
+        layout.addView(ipInput);
+
         EditText codeInput = new EditText(this);
-        codeInput.setHint("000000");
+        codeInput.setHint("کد ۶ رقمی");
         codeInput.setTextColor(Color.WHITE);
         codeInput.setHintTextColor(Color.GRAY);
         codeInput.setTextSize(24);
         codeInput.setGravity(Gravity.CENTER);
         codeInput.setInputType(
-                InputType.TYPE_CLASS_NUMBER);
+                InputType.TYPE_CLASS_NUMBER
+        );
         codeInput.setFilters(new InputFilter[]{
                 new InputFilter.LengthFilter(6)
         });
+
+        LinearLayout.LayoutParams codeParams =
+                new LinearLayout.LayoutParams(-1, -2);
+
+        codeParams.topMargin = dp(12);
+        codeInput.setLayoutParams(codeParams);
 
         layout.addView(codeInput);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(layout)
                 .setNegativeButton("لغو", (d, w) -> d.dismiss())
-                .setPositiveButton("تأیید", null)
+                .setPositiveButton("اتصال", null)
                 .create();
 
         dialog.setOnShowListener(d -> {
+
             Button confirm = dialog.getButton(
                     AlertDialog.BUTTON_POSITIVE);
 
             confirm.setOnClickListener(v -> {
-                String code = codeInput.getText().toString();
 
-                if (code.length() != 6) {
-                    codeInput.setError(
-                            "کد باید دقیقاً ۶ رقم باشد");
+                String ip = ipInput.getText()
+                        .toString().trim();
+
+                String code = codeInput.getText()
+                        .toString().trim();
+
+                if (ip.isEmpty()) {
+                    ipInput.setError(
+                            "آدرس IP را وارد کنید"
+                    );
                     return;
                 }
 
-                Toast.makeText(this,
-                        "ارتباط سرور هنوز پیاده‌سازی نشده است",
-                        Toast.LENGTH_LONG).show();
+                if (!code.matches("\\d{6}")) {
+                    codeInput.setError(
+                            "کد باید دقیقاً ۶ رقم باشد"
+                    );
+                    return;
+                }
+
+                dialog.dismiss();
+                startConnection(ip, code);
             });
         });
 
         dialog.show();
+    }
+
+    private void startConnection(String ip, String code) {
+
+        try {
+
+            if (bridgeClient != null) {
+                bridgeClient.disconnect();
+                bridgeClient = null;
+            }
+
+            bridgeClient = new PhoneBridgeClient(this);
+
+            setStatus(
+                    "●  در حال اتصال...",
+                    Color.rgb(255, 190, 80)
+            );
+
+            connectButton.setEnabled(false);
+
+            bridgeClient.connect(
+                    ip,
+                    code,
+                    new PhoneBridgeClient.MessageListener() {
+
+                        @Override
+                        public void onConnected() {
+                            runOnUiThread(() -> {
+                                setStatus(
+                                        "●  ارتباط اولیه برقرار شد",
+                                        blue
+                                );
+                            });
+                        }
+
+                        @Override
+                        public void onMessage(JSONObject message) {
+
+                            String type = message.optString(
+                                    "type", ""
+                            );
+
+                            runOnUiThread(() -> {
+
+                                switch (type) {
+
+                                    case "PAIR_PENDING":
+
+                                        setStatus(
+                                                "●  منتظر تأیید ویندوز...",
+                                                Color.rgb(255, 190, 80)
+                                        );
+                                        break;
+
+                                    case "PAIR_APPROVED":
+
+                                        setStatus(
+                                                "●  درخواست تأیید شد",
+                                                blue
+                                        );
+                                        break;
+
+                                    case "SESSION_READY":
+
+                                        setStatus(
+                                                "●  اتصال برقرار است",
+                                                Color.rgb(80, 220, 140)
+                                        );
+
+                                        Toast.makeText(
+                                                MainActivity.this,
+                                                "گوشی با موفقیت جفت شد!",
+                                                Toast.LENGTH_LONG
+                                        ).show();
+                                        break;
+
+                                    case "PAIR_REJECTED":
+
+                                        setStatus(
+                                                "●  درخواست اتصال رد شد",
+                                                Color.rgb(255, 110, 130)
+                                        );
+
+                                        Toast.makeText(
+                                                MainActivity.this,
+                                                "درخواست اتصال پذیرفته نشد",
+                                                Toast.LENGTH_LONG
+                                        ).show();
+
+                                        if (bridgeClient != null) {
+                                            bridgeClient.disconnect();
+                                        }
+
+                                        break;
+
+                                    case "SERVER_INFO":
+
+                                        break;
+
+                                    default:
+
+                                        break;
+                                }
+                            });
+                        }
+
+                        @Override
+                        public void onError(String error) {
+
+                            runOnUiThread(() -> {
+
+                                setStatus(
+                                        "●  خطا در اتصال",
+                                        Color.rgb(255, 110, 130)
+                                );
+
+                                connectButton.setEnabled(true);
+
+                                Toast.makeText(
+                                        MainActivity.this,
+                                        error,
+                                        Toast.LENGTH_LONG
+                                ).show();
+                            });
+                        }
+
+                        @Override
+                        public void onDisconnected() {
+
+                            runOnUiThread(() -> {
+
+                                setStatus(
+                                        "●  قطع اتصال",
+                                        Color.rgb(255, 110, 130)
+                                );
+
+                                connectButton.setEnabled(true);
+                            });
+                        }
+                    }
+            );
+
+        } catch (Exception error) {
+
+            setStatus(
+                    "●  خطا در راه‌اندازی",
+                    Color.rgb(255, 110, 130)
+            );
+
+            connectButton.setEnabled(true);
+
+            Toast.makeText(
+                    this,
+                    "خطا: " + error.getMessage(),
+                    Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    private void setStatus(String message, int color) {
+
+        if (status != null) {
+            status.setText(message);
+            status.setTextColor(color);
+        }
     }
 
     private void addFeature(String icon, String name,
@@ -277,5 +492,16 @@ public class MainActivity extends Activity {
     private int dp(int value) {
         return (int) (value *
                 getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    protected void onDestroy() {
+
+        if (bridgeClient != null) {
+            bridgeClient.disconnect();
+            bridgeClient = null;
+        }
+
+        super.onDestroy();
     }
 }
