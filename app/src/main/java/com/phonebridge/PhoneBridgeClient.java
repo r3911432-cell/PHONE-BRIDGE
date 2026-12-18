@@ -34,7 +34,6 @@ public class PhoneBridgeClient {
 
     private static final int MAX_MESSAGE_SIZE = 4096;
 
-    // Maximum queued outgoing data: 4 MB.
     private static final long MAX_OUTGOING_QUEUE_SIZE =
         4L * 1024 * 1024;
 
@@ -160,7 +159,102 @@ public class PhoneBridgeClient {
                "PAIR_APPROVED".equals(type) ||
                "PAIR_REJECTED".equals(type) ||
                "SESSION_READY".equals(type) ||
-               "DISCONNECT".equals(type);
+               "DISCONNECT".equals(type) ||
+               "CONTROL_TAP".equals(type) ||
+               "CONTROL_SWIPE".equals(type);
+    }
+
+    private double readCoordinate(
+        JSONObject message,
+        String key
+    ) throws JSONException {
+
+        Object value = message.get(key);
+
+        if (!(value instanceof Number)) {
+            throw new JSONException("Invalid coordinate");
+        }
+
+        double coordinate = ((Number) value).doubleValue();
+
+        if (!Double.isFinite(coordinate) ||
+            coordinate < 0.0 ||
+            coordinate > 1.0) {
+
+            throw new JSONException("Coordinate out of range");
+        }
+
+        return coordinate;
+    }
+
+    private boolean handleControlMessage(
+        JSONObject message,
+        String type
+    ) throws JSONException {
+
+        if ("CONTROL_TAP".equals(type)) {
+
+            float x = (float) readCoordinate(message, "x");
+            float y = (float) readCoordinate(message, "y");
+
+            return PhoneBridgeAccessibilityService.dispatchTap(
+                x,
+                y
+            );
+        }
+
+        if ("CONTROL_SWIPE".equals(type)) {
+
+            float startX = (float) readCoordinate(
+                message,
+                "start_x"
+            );
+
+            float startY = (float) readCoordinate(
+                message,
+                "start_y"
+            );
+
+            float endX = (float) readCoordinate(
+                message,
+                "end_x"
+            );
+
+            float endY = (float) readCoordinate(
+                message,
+                "end_y"
+            );
+
+            Object durationValue =
+                message.get("duration_ms");
+
+            if (!(durationValue instanceof Number)) {
+                throw new JSONException("Invalid swipe duration");
+            }
+
+            Number number = (Number) durationValue;
+            double durationDouble = number.doubleValue();
+
+            if (!Double.isFinite(durationDouble) ||
+                durationDouble != Math.rint(durationDouble) ||
+                durationDouble < 100 ||
+                durationDouble > 1500) {
+
+                throw new JSONException("Invalid swipe duration");
+            }
+
+            long duration = (long) durationDouble;
+
+            return PhoneBridgeAccessibilityService.dispatchSwipe(
+                startX,
+                startY,
+                endX,
+                endY,
+                duration
+            );
+        }
+
+        return false;
     }
 
     public synchronized void connect(
@@ -178,7 +272,9 @@ public class PhoneBridgeClient {
             return;
         }
 
-        if (ip == null || !IPV4_PATTERN.matcher(ip).matches()) {
+        if (ip == null ||
+            !IPV4_PATTERN.matcher(ip).matches()) {
+
             if (messageListener != null) {
                 messageListener.onError("Invalid IPv4 address");
             }
@@ -227,6 +323,7 @@ public class PhoneBridgeClient {
                         pairing.put("code", pairingCode);
 
                     } catch (JSONException error) {
+
                         reportError(
                             "Could not create pairing request"
                         );
@@ -239,7 +336,10 @@ public class PhoneBridgeClient {
                     }
 
                     if (!webSocket.send(pairing.toString())) {
-                        reportError("Could not send pairing request");
+
+                        reportError(
+                            "Could not send pairing request"
+                        );
 
                         webSocket.close(
                             1001,
@@ -278,9 +378,33 @@ public class PhoneBridgeClient {
                         String type = message.getString("type");
 
                         if (!isValidServerMessage(type)) {
+
                             throw new JSONException(
                                 "Unknown server message"
                             );
+                        }
+
+                        if ("CONTROL_TAP".equals(type) ||
+                            "CONTROL_SWIPE".equals(type)) {
+
+                            if (!paired) {
+                                throw new JSONException(
+                                    "Control before pairing"
+                                );
+                            }
+
+                            boolean dispatched =
+                                handleControlMessage(message, type);
+
+                            if (!dispatched) {
+
+                                android.util.Log.w(
+                                    "PHONE_BRIDGE",
+                                    "Touch control unavailable or not enabled"
+                                );
+                            }
+
+                            return;
                         }
 
                         if ("SESSION_READY".equals(type)) {
@@ -289,6 +413,7 @@ public class PhoneBridgeClient {
 
                         if ("PAIR_REJECTED".equals(type) ||
                             "DISCONNECT".equals(type)) {
+
                             paired = false;
                         }
 
@@ -300,8 +425,10 @@ public class PhoneBridgeClient {
 
                     } catch (JSONException error) {
 
-                        reportError(
-                            "Invalid or unsupported server message"
+                        android.util.Log.e(
+                            "PHONE_BRIDGE",
+                            "Invalid server message",
+                            error
                         );
 
                         webSocket.close(
@@ -319,6 +446,7 @@ public class PhoneBridgeClient {
                 ) {
 
                     if (socket == webSocket) {
+
                         paired = false;
                         socket = null;
 
@@ -344,6 +472,7 @@ public class PhoneBridgeClient {
                 ) {
 
                     if (socket == webSocket) {
+
                         paired = false;
                         socket = null;
 
@@ -381,9 +510,11 @@ public class PhoneBridgeClient {
             message.put("version", PROTOCOL_VERSION);
 
             if (data != null) {
+
                 java.util.Iterator<String> keys = data.keys();
 
                 while (keys.hasNext()) {
+
                     String key = keys.next();
 
                     if ("type".equals(key) ||
@@ -437,7 +568,6 @@ public class PhoneBridgeClient {
             return false;
         }
 
-        // Do not allow the outgoing queue to grow indefinitely.
         long queuedBytes = currentSocket.queueSize();
 
         if (queuedBytes + jpegFrame.length >
