@@ -2,6 +2,7 @@
 package com.phonebridge;
 
 import android.content.Context;
+import android.net.Uri;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -54,11 +55,41 @@ public class PhoneBridgeClient {
         void onDisconnected();
     }
 
+    public interface FileTransferListener {
+
+        void onIncomingFileOffer(
+            String id,
+            String name,
+            long size,
+            String mimeType
+        );
+
+        void onProgress(
+            String id,
+            long transferred,
+            long total,
+            boolean sending
+        );
+
+        void onCompleted(
+            String id,
+            String name,
+            boolean sending
+        );
+
+        void onError(String message);
+    }
+
     private final OkHttpClient client;
+    private final FileTransferManager fileTransferManager;
 
     private volatile WebSocket socket;
     private volatile MessageListener listener;
+    private volatile FileTransferListener fileListener;
+
     private volatile boolean paired = false;
+
+    private volatile boolean closed = false;
 
     public PhoneBridgeClient(Context context) throws Exception {
 
@@ -121,6 +152,7 @@ public class PhoneBridgeClient {
             .hostnameVerifier((hostname, session) -> {
 
                 try {
+
                     Certificate[] peerCertificates =
                         session.getPeerCertificates();
 
@@ -136,6 +168,7 @@ public class PhoneBridgeClient {
                         new StringBuilder();
 
                     for (byte b : peerDigest) {
+
                         peerFingerprint.append(
                             String.format("%02x", b & 0xff)
                         );
@@ -150,7 +183,158 @@ public class PhoneBridgeClient {
                 }
             })
             .build();
+
+        // File transfer engine.
+        fileTransferManager = new FileTransferManager(
+            context,
+            (type, data) -> sendMessage(type, data),
+
+            new FileTransferManager.Listener() {
+
+                @Override
+                public void onIncomingFileOffer(
+                    String id,
+                    String name,
+                    long size,
+                    String mimeType
+                ) {
+
+                    FileTransferListener current = fileListener;
+
+                    if (current != null) {
+                        current.onIncomingFileOffer(
+                            id,
+                            name,
+                            size,
+                            mimeType
+                        );
+                    }
+                }
+
+                @Override
+                public void onProgress(
+                    String id,
+                    long transferred,
+                    long total,
+                    boolean sending
+                ) {
+
+                    FileTransferListener current = fileListener;
+
+                    if (current != null) {
+                        current.onProgress(
+                            id,
+                            transferred,
+                            total,
+                            sending
+                        );
+                    }
+                }
+
+                @Override
+                public void onCompleted(
+                    String id,
+                    String name,
+                    boolean sending
+                ) {
+
+                    FileTransferListener current = fileListener;
+
+                    if (current != null) {
+                        current.onCompleted(
+                            id,
+                            name,
+                            sending
+                        );
+                    }
+                }
+
+                @Override
+                public void onError(String message) {
+
+                    FileTransferListener current = fileListener;
+
+                    if (current != null) {
+                        current.onError(message);
+                    }
+                }
+            }
+        );
     }
+
+    // --------------------------------------------------
+    // File transfer public API
+    // --------------------------------------------------
+
+    public void setFileTransferListener(
+        FileTransferListener fileListener
+    ) {
+
+        this.fileListener = fileListener;
+    }
+
+    public void sendFile(Uri uri) {
+
+        if (!paired || closed) {
+
+            reportFileError(
+                "No active approved connection"
+            );
+
+            return;
+        }
+
+        fileTransferManager.sendFile(uri);
+    }
+
+    public boolean acceptIncomingFile(
+        String transferId,
+        Uri destination
+    ) {
+
+        if (!paired || closed) {
+            return false;
+        }
+
+        return fileTransferManager.acceptIncomingFile(
+            transferId,
+            destination
+        );
+    }
+
+    public boolean rejectIncomingFile(String transferId) {
+
+        if (!paired || closed) {
+            return false;
+        }
+
+        return fileTransferManager.rejectIncomingFile(
+            transferId
+        );
+    }
+
+    private boolean isFileMessage(String type) {
+
+        return "FILE_OFFER".equals(type) ||
+               "FILE_ACCEPT".equals(type) ||
+               "FILE_REJECT".equals(type) ||
+               "FILE_CHUNK".equals(type) ||
+               "FILE_COMPLETE".equals(type) ||
+               "FILE_CANCEL".equals(type);
+    }
+
+    private void reportFileError(String message) {
+
+        FileTransferListener current = fileListener;
+
+        if (current != null) {
+            current.onError(message);
+        }
+    }
+
+    // --------------------------------------------------
+    // Message validation
+    // --------------------------------------------------
 
     private boolean isValidServerMessage(String type) {
 
@@ -161,7 +345,8 @@ public class PhoneBridgeClient {
                "SESSION_READY".equals(type) ||
                "DISCONNECT".equals(type) ||
                "CONTROL_TAP".equals(type) ||
-               "CONTROL_SWIPE".equals(type);
+               "CONTROL_SWIPE".equals(type) ||
+               isFileMessage(type);
     }
 
     private double readCoordinate(
@@ -186,6 +371,10 @@ public class PhoneBridgeClient {
 
         return coordinate;
     }
+
+    // --------------------------------------------------
+    // Touch control
+    // --------------------------------------------------
 
     private boolean handleControlMessage(
         JSONObject message,
@@ -257,18 +446,31 @@ public class PhoneBridgeClient {
         return false;
     }
 
+    // --------------------------------------------------
+    // Connection
+    // --------------------------------------------------
+
     public synchronized void connect(
         String ip,
         String pairingCode,
         MessageListener messageListener
     ) {
 
+        if (closed) {
+            if (messageListener != null) {
+                messageListener.onError("Client is closed");
+            }
+            return;
+        }
+
         if (socket != null) {
+
             if (messageListener != null) {
                 messageListener.onError(
                     "A connection is already active"
                 );
             }
+
             return;
         }
 
@@ -278,6 +480,7 @@ public class PhoneBridgeClient {
             if (messageListener != null) {
                 messageListener.onError("Invalid IPv4 address");
             }
+
             return;
         }
 
@@ -289,6 +492,7 @@ public class PhoneBridgeClient {
                     "Pairing code must contain 6 digits"
                 );
             }
+
             return;
         }
 
@@ -309,6 +513,11 @@ public class PhoneBridgeClient {
                     Response response
                 ) {
 
+                    if (socket != webSocket || closed) {
+                        webSocket.close(1000, "Cancelled");
+                        return;
+                    }
+
                     MessageListener currentListener = listener;
 
                     if (currentListener != null) {
@@ -318,6 +527,7 @@ public class PhoneBridgeClient {
                     JSONObject pairing = new JSONObject();
 
                     try {
+
                         pairing.put("type", "PAIR_REQUEST");
                         pairing.put("version", PROTOCOL_VERSION);
                         pairing.put("code", pairingCode);
@@ -332,6 +542,7 @@ public class PhoneBridgeClient {
                             1000,
                             "Invalid pairing request"
                         );
+
                         return;
                     }
 
@@ -353,6 +564,10 @@ public class PhoneBridgeClient {
                     WebSocket webSocket,
                     String text
                 ) {
+
+                    if (socket != webSocket || closed) {
+                        return;
+                    }
 
                     try {
 
@@ -384,6 +599,7 @@ public class PhoneBridgeClient {
                             );
                         }
 
+                        // Touch commands from Windows.
                         if ("CONTROL_TAP".equals(type) ||
                             "CONTROL_SWIPE".equals(type)) {
 
@@ -407,6 +623,20 @@ public class PhoneBridgeClient {
                             return;
                         }
 
+                        // File transfer messages.
+                        if (isFileMessage(type)) {
+
+                            if (!paired) {
+                                throw new JSONException(
+                                    "File transfer before pairing"
+                                );
+                            }
+
+                            fileTransferManager.onMessage(message);
+
+                            return;
+                        }
+
                         if ("SESSION_READY".equals(type)) {
                             paired = true;
                         }
@@ -421,6 +651,10 @@ public class PhoneBridgeClient {
 
                         if (currentListener != null) {
                             currentListener.onMessage(message);
+                        }
+
+                        if ("DISCONNECT".equals(type)) {
+                            disconnect();
                         }
 
                     } catch (JSONException error) {
@@ -450,6 +684,8 @@ public class PhoneBridgeClient {
                         paired = false;
                         socket = null;
 
+                        fileTransferManager.close();
+
                         reportError(
                             error.getMessage() == null
                                 ? "Connection failed"
@@ -476,6 +712,8 @@ public class PhoneBridgeClient {
                         paired = false;
                         socket = null;
 
+                        fileTransferManager.close();
+
                         MessageListener currentListener = listener;
 
                         if (currentListener != null) {
@@ -487,9 +725,17 @@ public class PhoneBridgeClient {
         );
     }
 
+    // --------------------------------------------------
+    // Connection state
+    // --------------------------------------------------
+
     public boolean isPaired() {
         return paired;
     }
+
+    // --------------------------------------------------
+    // Send JSON messages
+    // --------------------------------------------------
 
     public boolean sendMessage(
         String type,
@@ -498,7 +744,10 @@ public class PhoneBridgeClient {
 
         WebSocket currentSocket = socket;
 
-        if (currentSocket == null || !paired) {
+        if (currentSocket == null ||
+            !paired ||
+            closed) {
+
             return false;
         }
 
@@ -540,11 +789,17 @@ public class PhoneBridgeClient {
         }
     }
 
+    // --------------------------------------------------
+    // Send JPEG frames
+    // --------------------------------------------------
+
     public boolean sendFrame(byte[] jpegFrame) {
 
         WebSocket currentSocket = socket;
 
-        if (currentSocket == null || !paired) {
+        if (currentSocket == null ||
+            !paired ||
+            closed) {
             return false;
         }
 
@@ -578,6 +833,10 @@ public class PhoneBridgeClient {
         return currentSocket.send(ByteString.of(jpegFrame));
     }
 
+    // --------------------------------------------------
+    // Errors
+    // --------------------------------------------------
+
     private void reportError(String error) {
 
         MessageListener currentListener = listener;
@@ -587,14 +846,26 @@ public class PhoneBridgeClient {
         }
     }
 
+    // --------------------------------------------------
+    // Disconnect
+    // --------------------------------------------------
+
     public synchronized void disconnect() {
 
+        if (closed) {
+            return;
+        }
+
         paired = false;
+        closed = true;
 
         WebSocket currentSocket = socket;
         socket = null;
 
+        fileTransferManager.close();
+
         if (currentSocket != null) {
+
             currentSocket.close(
                 1000,
                 "User disconnected"
@@ -602,5 +873,6 @@ public class PhoneBridgeClient {
         }
 
         listener = null;
+        fileListener = null;
     }
 }
