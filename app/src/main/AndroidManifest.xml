@@ -1,44 +1,47 @@
+name: Build PHONE BRIDGE
 
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - android-final
 
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+permissions:
+  contents: read
 
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
 
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-    <uses-permission
-        android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-    <uses-permission
-        android:name="android.permission.POST_NOTIFICATIONS" />
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
 
-    <application
-        android:allowBackup="false"
-        android:label="PHONE BRIDGE"
-        android:icon="@drawable/ic_launcher"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="false">
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.9'
 
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug
 
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-
-        </activity>
-
-        <service
-            android:name=".ScreenCaptureService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice|mediaProjection" />
-
-    </application>
-
-</manifest>
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PHONE-BRIDGE-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
