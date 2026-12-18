@@ -23,18 +23,18 @@ public final class PhoneBridgeNotificationListener
     private static final String ACTION_RELAY =
         "com.phonebridge.NOTIFICATION_RELAY";
 
-    // These keys must match ScreenCaptureService.
+    // Must match ScreenCaptureService.
     private static final String EXTRA_PACKAGE =
-        "package_name";
+        "notification_package";
 
     private static final String EXTRA_TITLE =
-        "title";
+        "notification_title";
 
     private static final String EXTRA_TEXT =
-        "text";
+        "notification_text";
 
     private static final String EXTRA_TIME =
-        "timestamp";
+        "notification_time";
 
     private volatile boolean listenerConnected = false;
 
@@ -66,6 +66,7 @@ public final class PhoneBridgeNotificationListener
         }
 
         try {
+
             SharedPreferences preferences =
                 getSharedPreferences(
                     SETTINGS,
@@ -140,17 +141,17 @@ public final class PhoneBridgeNotificationListener
                 return;
             }
 
-            // Limit forwarded data size.
-            if (packageName.length() > 200) {
-                packageName = packageName.substring(0, 200);
+            // Keep limits consistent with ScreenCaptureService.
+            if (packageName.length() > 150) {
+                packageName = packageName.substring(0, 150);
             }
 
-            if (title.length() > 700) {
-                title = title.substring(0, 700);
+            if (title.length() > 150) {
+                title = title.substring(0, 150);
             }
 
-            if (text.length() > 1800) {
-                text = text.substring(0, 1800);
+            if (text.length() > 500) {
+                text = text.substring(0, 500);
             }
 
             Intent intent = new Intent(ACTION_RELAY);
@@ -166,6 +167,7 @@ public final class PhoneBridgeNotificationListener
             sendBroadcast(intent);
 
         } catch (Exception error) {
+
             Log.e(
                 TAG,
                 "Notification processing failed.",
