@@ -9,6 +9,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
@@ -26,6 +27,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -38,12 +40,21 @@ public class MainActivity extends Activity {
     private static final int REQUEST_PICK_FILE = 503;
     private static final int REQUEST_SAVE_FILE = 504;
 
+    private static final String SETTINGS_NAME =
+        "phone_bridge_settings";
+
+    private static final String PREF_NOTIFICATION_FORWARDING =
+        "notification_forwarding_enabled";
+
     private LinearLayout root;
 
     private TextView status;
     private TextView detail;
     private TextView touchFeatureDescription;
     private TextView fileFeatureDescription;
+    private TextView notificationFeatureDescription;
+
+    private Switch notificationSwitch;
 
     private Button connectButton;
     private Button disconnectButton;
@@ -55,6 +66,7 @@ public class MainActivity extends Activity {
     private int yellow = Color.rgb(255, 190, 80);
 
     private boolean receiverRegistered = false;
+    private boolean updatingNotificationSwitch = false;
 
     private String pendingConnectionIp;
     private String pendingConnectionCode;
@@ -130,6 +142,7 @@ public class MainActivity extends Activity {
         registerStatusReceiver();
         refreshConnectionStatus();
         refreshTouchFeature();
+        refreshNotificationFeature();
     }
 
     @Override
@@ -139,6 +152,7 @@ public class MainActivity extends Activity {
 
         refreshTouchFeature();
         refreshConnectionStatus();
+        refreshNotificationFeature();
     }
 
     @Override
@@ -323,12 +337,7 @@ public class MainActivity extends Activity {
             purple
         );
 
-        addFeature(
-            "♧",
-            "اعلان‌ها",
-            "این قابلیت هنوز آماده نیست",
-            blue
-        );
+        addNotificationFeature();
 
         space(24);
 
@@ -343,6 +352,378 @@ public class MainActivity extends Activity {
         root.addView(footer);
 
         setContentView(scroll);
+    }
+
+    // --------------------------------------------------
+    // Notification settings
+    // --------------------------------------------------
+
+    private SharedPreferences notificationPreferences() {
+
+        return getSharedPreferences(
+            SETTINGS_NAME,
+            Context.MODE_PRIVATE
+        );
+    }
+
+    private boolean isNotificationListenerEnabled() {
+
+        try {
+
+            String enabledListeners =
+                Settings.Secure.getString(
+                    getContentResolver(),
+                    "enabled_notification_listeners"
+                );
+
+            if (enabledListeners == null) {
+                return false;
+            }
+
+            ComponentName component = new ComponentName(
+                this,
+                PhoneBridgeNotificationListener.class
+            );
+
+            String expected =
+                component.flattenToString();
+
+            String[] listeners =
+                enabledListeners.split(":");
+
+            for (String listener : listeners) {
+
+                if (expected.equalsIgnoreCase(
+                    listener.trim()
+                )) {
+                    return true;
+                }
+            }
+
+        } catch (Exception error) {
+
+            android.util.Log.e(
+                "PHONE_BRIDGE",
+                "Notification access check failed",
+                error
+            );
+        }
+
+        return false;
+    }
+
+    private boolean isNotificationForwardingEnabled() {
+
+        return notificationPreferences().getBoolean(
+            PREF_NOTIFICATION_FORWARDING,
+            false
+        );
+    }
+
+    private void saveNotificationForwarding(boolean enabled) {
+
+        notificationPreferences()
+            .edit()
+            .putBoolean(
+                PREF_NOTIFICATION_FORWARDING,
+                enabled
+            )
+            .apply();
+    }
+
+    private void setNotificationSwitch(boolean checked) {
+
+        if (notificationSwitch == null) {
+            return;
+        }
+
+        updatingNotificationSwitch = true;
+
+        notificationSwitch.setChecked(checked);
+
+        updatingNotificationSwitch = false;
+    }
+
+    private void addNotificationFeature() {
+
+        LinearLayout item = card();
+
+        item.setOrientation(
+            LinearLayout.VERTICAL
+        );
+
+        LinearLayout top = new LinearLayout(this);
+
+        top.setOrientation(
+            LinearLayout.HORIZONTAL
+        );
+
+        top.setGravity(
+            Gravity.CENTER_VERTICAL
+        );
+
+        TextView symbol = text(
+            "♧",
+            30,
+            blue
+        );
+
+        symbol.setGravity(Gravity.CENTER);
+
+        top.addView(
+            symbol,
+            new LinearLayout.LayoutParams(
+                dp(55),
+                dp(65)
+            )
+        );
+
+        LinearLayout info = new LinearLayout(this);
+
+        info.setOrientation(
+            LinearLayout.VERTICAL
+        );
+
+        info.setPadding(
+            dp(12),
+            0,
+            dp(8),
+            0
+        );
+
+        TextView title = text(
+            "اعلان‌ها",
+            16,
+            Color.WHITE
+        );
+
+        title.setTypeface(
+            null,
+            Typeface.BOLD
+        );
+
+        notificationFeatureDescription = text(
+            "در حال بررسی دسترسی...",
+            11,
+            Color.LTGRAY
+        );
+
+        info.addView(title);
+        info.addView(notificationFeatureDescription);
+
+        top.addView(
+            info,
+            new LinearLayout.LayoutParams(
+                0,
+                -2,
+                1
+            )
+        );
+
+        item.addView(top);
+
+        TextView explanation = text(
+            "با فعال‌کردن این گزینه، اعلان‌های گوشی پس از اتصال " +
+            "به لپ‌تاپ برای نمایش در آن آماده می‌شوند. " +
+            "ممکن است اعلان‌ها حاوی اطلاعات خصوصی باشند.",
+            12,
+            Color.LTGRAY
+        );
+
+        LinearLayout.LayoutParams explanationParams =
+            new LinearLayout.LayoutParams(-1, -2);
+
+        explanationParams.topMargin = dp(12);
+
+        explanation.setLayoutParams(explanationParams);
+
+        item.addView(explanation);
+
+        notificationSwitch = new Switch(this);
+
+        notificationSwitch.setText(
+            "ارسال اعلان‌ها به لپ‌تاپ"
+        );
+
+        notificationSwitch.setTextColor(Color.WHITE);
+        notificationSwitch.setTextSize(14);
+
+        LinearLayout.LayoutParams switchParams =
+            new LinearLayout.LayoutParams(-1, -2);
+
+        switchParams.topMargin = dp(12);
+
+        notificationSwitch.setLayoutParams(switchParams);
+
+        item.addView(notificationSwitch);
+
+        Button settingsButton = button(
+            "تنظیم دسترسی اعلان‌ها",
+            blue
+        );
+
+        settingsButton.setOnClickListener(
+            v -> openNotificationSettings()
+        );
+
+        item.addView(settingsButton);
+
+        notificationSwitch.setOnCheckedChangeListener(
+            (buttonView, isChecked) -> {
+
+                if (updatingNotificationSwitch) {
+                    return;
+                }
+
+                if (!isChecked) {
+
+                    saveNotificationForwarding(false);
+
+                    refreshNotificationFeature();
+
+                    return;
+                }
+
+                if (!isNotificationListenerEnabled()) {
+
+                    saveNotificationForwarding(false);
+
+                    setNotificationSwitch(false);
+
+                    new AlertDialog.Builder(this)
+
+                        .setTitle("دسترسی اعلان‌ها لازم است")
+
+                        .setMessage(
+                            "برای استفاده از این قابلیت، ابتدا باید " +
+                            "دسترسی اعلان PHONE BRIDGE را در تنظیمات " +
+                            "اندروید به‌صورت دستی فعال کنید.\n\n" +
+                            "این دسترسی می‌تواند متن اعلان‌های گوشی را " +
+                            "بخواند. فقط در صورت موافقت خودتان آن را فعال کنید."
+                        )
+
+                        .setPositiveButton(
+                            "باز کردن تنظیمات",
+                            (dialog, which) ->
+                                openNotificationSettings()
+                        )
+
+                        .setNegativeButton(
+                            "لغو",
+                            null
+                        )
+
+                        .show();
+
+                    return;
+                }
+
+                saveNotificationForwarding(true);
+
+                refreshNotificationFeature();
+
+                Toast.makeText(
+                    this,
+                    "ارسال اعلان‌ها فعال شد",
+                    Toast.LENGTH_SHORT
+                ).show();
+            }
+        );
+
+        root.addView(item);
+
+        space(10);
+    }
+
+    private void openNotificationSettings() {
+
+        try {
+
+            Intent intent = new Intent(
+                "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
+            );
+
+            startActivity(intent);
+
+        } catch (Exception error) {
+
+            try {
+
+                startActivity(
+                    new Intent(Settings.ACTION_SETTINGS)
+                );
+
+            } catch (Exception secondError) {
+
+                Toast.makeText(
+                    this,
+                    "باز کردن تنظیمات ناموفق بود",
+                    Toast.LENGTH_LONG
+                ).show();
+            }
+        }
+    }
+
+    private void refreshNotificationFeature() {
+
+        if (
+            notificationFeatureDescription == null ||
+            notificationSwitch == null
+        ) {
+            return;
+        }
+
+        boolean accessGranted =
+            isNotificationListenerEnabled();
+
+        boolean forwardingEnabled =
+            isNotificationForwardingEnabled();
+
+        if (!accessGranted && forwardingEnabled) {
+
+            saveNotificationForwarding(false);
+
+            forwardingEnabled = false;
+        }
+
+        setNotificationSwitch(forwardingEnabled);
+
+        if (!accessGranted) {
+
+            notificationFeatureDescription.setText(
+                "دسترسی سیستم هنوز فعال نشده است"
+            );
+
+            notificationFeatureDescription.setTextColor(
+                yellow
+            );
+
+            notificationSwitch.setEnabled(true);
+
+        } else if (forwardingEnabled) {
+
+            notificationFeatureDescription.setText(
+                "● دسترسی و ارسال اعلان‌ها فعال است"
+            );
+
+            notificationFeatureDescription.setTextColor(
+                green
+            );
+
+            notificationSwitch.setEnabled(true);
+
+        } else {
+
+            notificationFeatureDescription.setText(
+                "دسترسی آماده است؛ ارسال اعلان‌ها خاموش است"
+            );
+
+            notificationFeatureDescription.setTextColor(
+                Color.LTGRAY
+            );
+
+            notificationSwitch.setEnabled(true);
+        }
     }
 
     // --------------------------------------------------
@@ -693,7 +1074,7 @@ public class MainActivity extends Activity {
     }
 
     // --------------------------------------------------
-    // Notification permission
+    // Notification permission for Android 13+
     // --------------------------------------------------
 
     private void startConnection(
@@ -1009,8 +1390,6 @@ public class MainActivity extends Activity {
 
         } catch (SecurityException error) {
 
-            // The temporary URI permission may still be sufficient
-            // for the active selection and transfer.
             android.util.Log.w(
                 "PHONE_BRIDGE",
                 "Persistent URI permission unavailable",
@@ -1571,57 +1950,6 @@ public class MainActivity extends Activity {
             updateStatus(
                 "در حال شروع نمایش صفحه...",
                 1
-            );
-
-        } catch (Exception error) {
-
-            Toast.makeText(
-                this,
-                "خطا: " + error.getMessage(),
-                Toast.LENGTH_LONG
-            ).show();
-        }
-    }
-
-    // --------------------------------------------------
-    // Screen capture permission
-    // --------------------------------------------------
-
-    private void requestScreenCapturePermission() {
-
-        if (!ScreenCaptureService.isConnected()) {
-
-            Toast.makeText(
-                this,
-                "ابتدا به لپ‌تاپ متصل شوید",
-                Toast.LENGTH_SHORT
-            ).show();
-
-            return;
-        }
-
-        try {
-
-            MediaProjectionManager manager =
-                (MediaProjectionManager)
-                getSystemService(
-                    Context.MEDIA_PROJECTION_SERVICE
-                );
-
-            if (manager == null) {
-
-                Toast.makeText(
-                    this,
-                    "سرویس ضبط صفحه در دسترس نیست",
-                    Toast.LENGTH_LONG
-                ).show();
-
-                return;
-            }
-
-            startActivityForResult(
-                manager.createScreenCaptureIntent(),
-                REQUEST_SCREEN_CAPTURE
             );
 
         } catch (Exception error) {
