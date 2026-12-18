@@ -1,4 +1,3 @@
-
 package com.phonebridge;
 
 import android.app.Notification;
@@ -157,7 +156,8 @@ public class ScreenCaptureService extends Service {
                 );
             }
 
-            if (resultCode != RESULT_OK || resultData == null) {
+            if (resultCode != android.app.Activity.RESULT_OK ||
+                resultData == null) {
 
                 sendStatus(
                     "مجوز ضبط صفحه معتبر نیست",
@@ -450,8 +450,6 @@ public class ScreenCaptureService extends Service {
 
         try {
 
-            // Promote the existing foreground service before
-            // obtaining the MediaProjection instance.
             startCaptureForeground();
 
             MediaProjectionManager manager =
