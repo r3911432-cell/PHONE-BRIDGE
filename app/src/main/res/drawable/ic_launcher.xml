@@ -1,0 +1,88 @@
+
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Dark background -->
+    <path
+        android:fillColor="#0A0D1C"
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
+
+    <!-- Inner circular background -->
+    <path
+        android:fillColor="#17213B"
+        android:pathData="M54,7 A47,47 0,1 0,54 101 A47,47 0,1 0,54 7" />
+
+    <!-- Phone body -->
+    <path
+        android:fillColor="#101A31"
+        android:strokeColor="#23AAFF"
+        android:strokeWidth="3"
+        android:strokeLineJoin="round"
+        android:pathData="M19,27 Q19,23 23,23 L42,23 Q46,23 46,27 L46,80 Q46,84 42,84 L23,84 Q19,84 19,80 Z" />
+
+    <!-- Phone screen -->
+    <path
+        android:fillColor="#203452"
+        android:pathData="M23,31 L42,31 L42,75 L23,75 Z" />
+
+    <!-- Phone speaker -->
+    <path
+        android:fillColor="#23AAFF"
+        android:pathData="M28,26 L37,26 L37,27 L28,27 Z" />
+
+    <!-- Phone home indicator -->
+    <path
+        android:fillColor="#23AAFF"
+        android:pathData="M29,79 L36,79 L36,80 L29,80 Z" />
+
+    <!-- Computer monitor -->
+    <path
+        android:fillColor="#101A31"
+        android:strokeColor="#965CFF"
+        android:strokeWidth="3"
+        android:strokeLineJoin="round"
+        android:pathData="M66,29 L87,29 Q91,29 91,33 L91,66 Q91,70 87,70 L66,70 Q62,70 62,66 L62,33 Q62,29 66,29 Z" />
+
+    <!-- Monitor screen -->
+    <path
+        android:fillColor="#243052"
+        android:pathData="M66,34 L87,34 L87,64 L66,64 Z" />
+
+    <!-- Monitor stand -->
+    <path
+        android:strokeColor="#965CFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M76.5,70 L76.5,78" />
+
+    <path
+        android:strokeColor="#965CFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M68,81 L85,81" />
+
+    <!-- Connection bridge -->
+    <path
+        android:strokeColor="#23AAFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M46,51 Q54,39 62,51" />
+
+    <!-- Connection nodes -->
+    <path
+        android:fillColor="#23AAFF"
+        android:pathData="M47,51 A3,3 0,1 0,53 51 A3,3 0,1 0,47 51" />
+
+    <path
+        android:fillColor="#965CFF"
+        android:pathData="M59,51 A3,3 0,1 0,65 51 A3,3 0,1 0,59 51" />
+
+    <!-- Central connection point -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,45 A2,2 0,1 0,56 45 A2,2 0,1 0,52 45" />
+
+</vector>
