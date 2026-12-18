@@ -39,7 +39,7 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|mediaProjection" />
 
-        <!-- User-enabled touch accessibility service -->
+        <!-- Touch Accessibility Service -->
         <service
             android:name=".PhoneBridgeAccessibilityService"
             android:label="PHONE BRIDGE Touch Control"
@@ -53,6 +53,19 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/phone_bridge_accessibility_service" />
+
+        </service>
+
+        <!-- Notification Listener Service -->
+        <service
+            android:name=".PhoneBridgeNotificationListener"
+            android:label="PHONE BRIDGE Notification Access"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="false">
+
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
 
         </service>
 
