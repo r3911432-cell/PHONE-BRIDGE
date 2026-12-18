@@ -16,6 +16,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -41,6 +42,18 @@ public class ScreenCaptureService extends Service {
     public static final String ACTION_START_CAPTURE =
         "com.phonebridge.START_CAPTURE";
 
+    public static final String ACTION_FILE_SEND =
+        "com.phonebridge.FILE_SEND";
+
+    public static final String ACTION_FILE_ACCEPT =
+        "com.phonebridge.FILE_ACCEPT";
+
+    public static final String ACTION_FILE_REJECT =
+        "com.phonebridge.FILE_REJECT";
+
+    public static final String ACTION_FILE_EVENT =
+        "com.phonebridge.FILE_EVENT";
+
     public static final String EXTRA_IP = "ip";
     public static final String EXTRA_CODE = "code";
     public static final String EXTRA_MESSAGE = "message";
@@ -51,6 +64,17 @@ public class ScreenCaptureService extends Service {
 
     public static final String EXTRA_RESULT_DATA =
         "com.phonebridge.RESULT_DATA";
+
+    public static final String EXTRA_FILE_ID = "file_id";
+    public static final String EXTRA_FILE_NAME = "file_name";
+    public static final String EXTRA_FILE_SIZE = "file_size";
+    public static final String EXTRA_FILE_MIME = "file_mime";
+    public static final String EXTRA_FILE_URI = "file_uri";
+    public static final String EXTRA_FILE_TRANSFERRED = "file_transferred";
+    public static final String EXTRA_FILE_TOTAL = "file_total";
+    public static final String EXTRA_FILE_SENDING = "file_sending";
+    public static final String EXTRA_FILE_EVENT_TYPE = "file_event_type";
+    public static final String EXTRA_FILE_ERROR = "file_error";
 
     private static final String CHANNEL_ID =
         "phone_bridge_connection";
@@ -95,6 +119,10 @@ public class ScreenCaptureService extends Service {
         createNotificationChannel();
     }
 
+    // --------------------------------------------------
+    // Service commands
+    // --------------------------------------------------
+
     @Override
     public int onStartCommand(
         Intent intent,
@@ -109,6 +137,7 @@ public class ScreenCaptureService extends Service {
 
         String action = intent.getAction();
 
+        // Disconnect
         if (ACTION_DISCONNECT.equals(action)) {
 
             stopping = true;
@@ -126,6 +155,134 @@ public class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
 
+        // Send selected file
+        if (ACTION_FILE_SEND.equals(action)) {
+
+            Uri fileUri = getFileUri(intent);
+
+            if (!connected || bridgeClient == null) {
+
+                sendStatus(
+                    "برای ارسال فایل ابتدا متصل شوید",
+                    0
+                );
+
+                return START_NOT_STICKY;
+            }
+
+            if (fileUri == null) {
+
+                sendFileEvent(
+                    "FILE_ERROR",
+                    null,
+                    null,
+                    0,
+                    null,
+                    0,
+                    0,
+                    true,
+                    "فایل انتخاب‌شده معتبر نیست"
+                );
+
+                return START_NOT_STICKY;
+            }
+
+            try {
+
+                bridgeClient.sendFile(fileUri);
+
+                sendStatus(
+                    "فایل برای ارسال آماده می‌شود",
+                    1
+                );
+
+            } catch (Exception error) {
+
+                sendFileEvent(
+                    "FILE_ERROR",
+                    null,
+                    null,
+                    0,
+                    null,
+                    0,
+                    0,
+                    true,
+                    error.getMessage()
+                );
+            }
+
+            return START_NOT_STICKY;
+        }
+
+        // Accept incoming file
+        if (ACTION_FILE_ACCEPT.equals(action)) {
+
+            String id = intent.getStringExtra(EXTRA_FILE_ID);
+            Uri destination = getFileUri(intent);
+
+            if (!connected ||
+                bridgeClient == null ||
+                id == null ||
+                destination == null) {
+
+                sendStatus(
+                    "اطلاعات دریافت فایل معتبر نیست",
+                    0
+                );
+
+                return START_NOT_STICKY;
+            }
+
+            boolean accepted =
+                bridgeClient.acceptIncomingFile(
+                    id,
+                    destination
+                );
+
+            if (!accepted) {
+
+                sendFileEvent(
+                    "FILE_ERROR",
+                    id,
+                    null,
+                    0,
+                    null,
+                    0,
+                    0,
+                    false,
+                    "تأیید دریافت فایل ناموفق بود"
+                );
+
+            } else {
+
+                sendStatus(
+                    "دریافت فایل آغاز شد",
+                    1
+                );
+            }
+
+            return START_NOT_STICKY;
+        }
+
+        // Reject incoming file
+        if (ACTION_FILE_REJECT.equals(action)) {
+
+            String id = intent.getStringExtra(EXTRA_FILE_ID);
+
+            if (bridgeClient != null && id != null) {
+
+                bridgeClient.rejectIncomingFile(id);
+            }
+
+            sendStatus(
+                "درخواست دریافت فایل رد شد",
+                1
+            );
+
+            return START_NOT_STICKY;
+        }
+
+        // Start screen capture
         if (ACTION_START_CAPTURE.equals(action)) {
 
             if (!connected || bridgeClient == null) {
@@ -175,6 +332,7 @@ public class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
 
+        // Connect
         if (!ACTION_CONNECT.equals(action)) {
             return START_NOT_STICKY;
         }
@@ -232,6 +390,27 @@ public class ScreenCaptureService extends Service {
         return START_NOT_STICKY;
     }
 
+    private Uri getFileUri(Intent intent) {
+
+        if (Build.VERSION.SDK_INT >= 33) {
+
+            return intent.getParcelableExtra(
+                EXTRA_FILE_URI,
+                Uri.class
+            );
+
+        } else {
+
+            return intent.getParcelableExtra(
+                EXTRA_FILE_URI
+            );
+        }
+    }
+
+    // --------------------------------------------------
+    // Foreground notifications
+    // --------------------------------------------------
+
     private void startConnectionForeground() {
 
         Notification notification =
@@ -280,6 +459,10 @@ public class ScreenCaptureService extends Service {
         }
     }
 
+    // --------------------------------------------------
+    // Connect PhoneBridgeClient
+    // --------------------------------------------------
+
     private void connectClient(
         String ip,
         String code,
@@ -292,6 +475,98 @@ public class ScreenCaptureService extends Service {
             new PhoneBridgeClient(getApplicationContext());
 
         bridgeClient = client;
+
+        // File transfer callbacks
+        client.setFileTransferListener(
+            new PhoneBridgeClient.FileTransferListener() {
+
+                @Override
+                public void onIncomingFileOffer(
+                    String id,
+                    String name,
+                    long size,
+                    String mimeType
+                ) {
+
+                    if (!isCurrent(client)) return;
+
+                    sendFileEvent(
+                        "FILE_OFFER",
+                        id,
+                        name,
+                        size,
+                        mimeType,
+                        0,
+                        size,
+                        false,
+                        null
+                    );
+                }
+
+                @Override
+                public void onProgress(
+                    String id,
+                    long transferred,
+                    long total,
+                    boolean sending
+                ) {
+
+                    if (!isCurrent(client)) return;
+
+                    sendFileEvent(
+                        "FILE_PROGRESS",
+                        id,
+                        null,
+                        0,
+                        null,
+                        transferred,
+                        total,
+                        sending,
+                        null
+                    );
+                }
+
+                @Override
+                public void onCompleted(
+                    String id,
+                    String name,
+                    boolean sending
+                ) {
+
+                    if (!isCurrent(client)) return;
+
+                    sendFileEvent(
+                        "FILE_COMPLETED",
+                        id,
+                        name,
+                        0,
+                        null,
+                        0,
+                        0,
+                        sending,
+                        null
+                    );
+                }
+
+                @Override
+                public void onError(String error) {
+
+                    if (!isCurrent(client)) return;
+
+                    sendFileEvent(
+                        "FILE_ERROR",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        0,
+                        false,
+                        error
+                    );
+                }
+            }
+        );
 
         client.connect(
             ip,
@@ -371,7 +646,7 @@ public class ScreenCaptureService extends Service {
                         case "DISCONNECT":
 
                             sendStatus(
-                                "سرور اتصال را قطع کرد",
+                                "اتصال توسط سرور قطع شد",
                                 0
                             );
 
@@ -432,9 +707,18 @@ public class ScreenCaptureService extends Service {
 
         client.disconnect();
 
+        sendStatus(
+            "اتصال قطع شد",
+            0
+        );
+
         stopForeground(true);
         stopSelf(startId);
     }
+
+    // --------------------------------------------------
+    // Screen capture
+    // --------------------------------------------------
 
     private void startScreenCapture(
         int resultCode,
@@ -462,6 +746,7 @@ public class ScreenCaptureService extends Service {
                     );
 
             if (manager == null) {
+
                 throw new IllegalStateException(
                     "MediaProjection is unavailable"
                 );
@@ -473,6 +758,7 @@ public class ScreenCaptureService extends Service {
             );
 
             if (mediaProjection == null) {
+
                 throw new IllegalStateException(
                     "Could not create MediaProjection"
                 );
@@ -571,6 +857,10 @@ public class ScreenCaptureService extends Service {
             );
         }
     }
+
+    // --------------------------------------------------
+    // Process screen frames
+    // --------------------------------------------------
 
     private void processLatestFrame(ImageReader reader) {
 
@@ -716,12 +1006,14 @@ public class ScreenCaptureService extends Service {
 
             if (outputBitmap != null &&
                 !outputBitmap.isRecycled()) {
+
                 outputBitmap.recycle();
             }
 
             if (bitmap != null &&
                 bitmap != outputBitmap &&
                 !bitmap.isRecycled()) {
+
                 bitmap.recycle();
             }
 
@@ -730,6 +1022,7 @@ public class ScreenCaptureService extends Service {
             }
 
             if (output != null) {
+
                 try {
                     output.close();
                 } catch (Exception ignored) {
@@ -737,6 +1030,10 @@ public class ScreenCaptureService extends Service {
             }
         }
     }
+
+    // --------------------------------------------------
+    // Stop screen capture
+    // --------------------------------------------------
 
     private void stopScreenCapture(boolean stopProjection) {
 
@@ -761,6 +1058,7 @@ public class ScreenCaptureService extends Service {
         if (oldProjection != null) {
 
             if (projectionCallback != null) {
+
                 oldProjection.unregisterCallback(
                     projectionCallback
                 );
@@ -782,6 +1080,71 @@ public class ScreenCaptureService extends Service {
         }
     }
 
+    // --------------------------------------------------
+    // File event broadcasts
+    // --------------------------------------------------
+
+    private void sendFileEvent(
+        String eventType,
+        String id,
+        String name,
+        long size,
+        String mime,
+        long transferred,
+        long total,
+        boolean sending,
+        String error
+    ) {
+
+        Intent intent = new Intent(ACTION_FILE_EVENT);
+
+        intent.setPackage(getPackageName());
+
+        intent.putExtra(
+            EXTRA_FILE_EVENT_TYPE,
+            eventType
+        );
+
+        if (id != null) {
+            intent.putExtra(EXTRA_FILE_ID, id);
+        }
+
+        if (name != null) {
+            intent.putExtra(EXTRA_FILE_NAME, name);
+        }
+
+        if (mime != null) {
+            intent.putExtra(EXTRA_FILE_MIME, mime);
+        }
+
+        intent.putExtra(EXTRA_FILE_SIZE, size);
+
+        intent.putExtra(
+            EXTRA_FILE_TRANSFERRED,
+            transferred
+        );
+
+        intent.putExtra(
+            EXTRA_FILE_TOTAL,
+            total
+        );
+
+        intent.putExtra(
+            EXTRA_FILE_SENDING,
+            sending
+        );
+
+        if (error != null) {
+            intent.putExtra(EXTRA_FILE_ERROR, error);
+        }
+
+        sendBroadcast(intent);
+    }
+
+    // --------------------------------------------------
+    // Client cleanup
+    // --------------------------------------------------
+
     private void disconnectClient() {
 
         PhoneBridgeClient old = bridgeClient;
@@ -792,6 +1155,10 @@ public class ScreenCaptureService extends Service {
             old.disconnect();
         }
     }
+
+    // --------------------------------------------------
+    // Status broadcasts
+    // --------------------------------------------------
 
     private void sendStatus(String message, int color) {
 
@@ -804,6 +1171,10 @@ public class ScreenCaptureService extends Service {
 
         sendBroadcast(intent);
     }
+
+    // --------------------------------------------------
+    // Notifications
+    // --------------------------------------------------
 
     private void createNotificationChannel() {
 
@@ -869,6 +1240,10 @@ public class ScreenCaptureService extends Service {
             );
         }
     }
+
+    // --------------------------------------------------
+    // Destroy
+    // --------------------------------------------------
 
     @Override
     public void onDestroy() {
