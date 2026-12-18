@@ -60,7 +60,9 @@ public class ScreenCaptureService extends Service {
     private static final int MAX_FRAME_SIZE =
         2 * 1024 * 1024;
 
-    private static final long FRAME_INTERVAL_MS = 150;
+    private static final long FRAME_INTERVAL_MS = 120;
+
+    private static final int JPEG_QUALITY = 45;
 
     private static volatile boolean connected = false;
     private static volatile boolean connecting = false;
@@ -278,7 +280,6 @@ public class ScreenCaptureService extends Service {
         }
     }
 
-    // اصلاح کامپایل: سازنده PhoneBridgeClient ممکن است Exception بدهد.
     private void connectClient(
         String ip,
         String code,
@@ -574,6 +575,9 @@ public class ScreenCaptureService extends Service {
     private void processLatestFrame(ImageReader reader) {
 
         Image image = null;
+        Bitmap bitmap = null;
+        Bitmap outputBitmap = null;
+        ByteArrayOutputStream output = null;
 
         try {
 
@@ -626,8 +630,6 @@ public class ScreenCaptureService extends Service {
             buffer.rewind();
             paddedBitmap.copyPixelsFromBuffer(buffer);
 
-            Bitmap bitmap;
-
             if (paddedWidth != width) {
 
                 bitmap = Bitmap.createBitmap(
@@ -645,7 +647,7 @@ public class ScreenCaptureService extends Service {
                 bitmap = paddedBitmap;
             }
 
-            Bitmap outputBitmap = bitmap;
+            outputBitmap = bitmap;
 
             int maxDimension = 1600;
 
@@ -679,20 +681,13 @@ public class ScreenCaptureService extends Service {
                 }
             }
 
-            ByteArrayOutputStream output =
-                new ByteArrayOutputStream();
+            output = new ByteArrayOutputStream();
 
             outputBitmap.compress(
                 Bitmap.CompressFormat.JPEG,
-                55,
+                JPEG_QUALITY,
                 output
             );
-
-            if (outputBitmap != bitmap) {
-                outputBitmap.recycle();
-            } else {
-                bitmap.recycle();
-            }
 
             byte[] jpegData = output.toByteArray();
 
@@ -711,14 +706,34 @@ public class ScreenCaptureService extends Service {
 
             sendStatus(
                 "خطا در پردازش تصویر: " +
-                error.getMessage(),
+                (error.getMessage() == null
+                    ? "Unknown error"
+                    : error.getMessage()),
                 1
             );
 
         } finally {
 
+            if (outputBitmap != null &&
+                !outputBitmap.isRecycled()) {
+                outputBitmap.recycle();
+            }
+
+            if (bitmap != null &&
+                bitmap != outputBitmap &&
+                !bitmap.isRecycled()) {
+                bitmap.recycle();
+            }
+
             if (image != null) {
                 image.close();
+            }
+
+            if (output != null) {
+                try {
+                    output.close();
+                } catch (Exception ignored) {
+                }
             }
         }
     }
