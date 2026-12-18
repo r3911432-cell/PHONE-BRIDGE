@@ -28,8 +28,15 @@ import okio.ByteString;
 public class PhoneBridgeClient {
 
     private static final int PROTOCOL_VERSION = 1;
-    private static final int MAX_FRAME_SIZE = 2 * 1024 * 1024;
+
+    private static final int MAX_FRAME_SIZE =
+        2 * 1024 * 1024;
+
     private static final int MAX_MESSAGE_SIZE = 4096;
+
+    // Maximum queued outgoing data: 4 MB.
+    private static final long MAX_OUTGOING_QUEUE_SIZE =
+        4L * 1024 * 1024;
 
     private static final String FINGERPRINT =
         "f655bf2f3816eb3636753257b0a6e50fdffe6a811f14f243e3ef643aff5ef744";
@@ -427,6 +434,14 @@ public class PhoneBridgeClient {
             (jpegFrame[last + 1] & 0xFF) == 0xD9;
 
         if (!validStart || !validEnd) {
+            return false;
+        }
+
+        // Do not allow the outgoing queue to grow indefinitely.
+        long queuedBytes = currentSocket.queueSize();
+
+        if (queuedBytes + jpegFrame.length >
+                MAX_OUTGOING_QUEUE_SIZE) {
             return false;
         }
 
