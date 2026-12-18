@@ -5,6 +5,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -12,6 +13,7 @@ import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -34,6 +36,8 @@ public class MainActivity extends Activity {
     private LinearLayout root;
     private TextView status;
     private TextView detail;
+    private TextView touchFeatureDescription;
+
     private Button connectButton;
     private Button disconnectButton;
 
@@ -78,6 +82,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+
         super.onCreate(savedInstanceState);
 
         getWindow().setStatusBarColor(Color.rgb(10, 13, 28));
@@ -86,6 +91,15 @@ public class MainActivity extends Activity {
         buildInterface();
         registerStatusReceiver();
         refreshConnectionStatus();
+        refreshTouchFeature();
+    }
+
+    @Override
+    protected void onResume() {
+
+        super.onResume();
+
+        refreshTouchFeature();
     }
 
     private void buildInterface() {
@@ -211,7 +225,7 @@ public class MainActivity extends Activity {
         addFeature(
                 "⌁",
                 "کنترل لمسی",
-                "این قابلیت هنوز آماده نیست",
+                "در حال بررسی وضعیت...",
                 purple,
                 false
         );
@@ -253,6 +267,132 @@ public class MainActivity extends Activity {
 
         setContentView(scroll);
     }
+
+    // --------------------------------------------------
+    // Accessibility status
+    // --------------------------------------------------
+
+    private boolean isTouchAccessibilityEnabled() {
+
+        try {
+
+            String enabledServices =
+                    Settings.Secure.getString(
+                            getContentResolver(),
+                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                    );
+
+            if (enabledServices == null) {
+                return false;
+            }
+
+            ComponentName component = new ComponentName(
+                    this,
+                    PhoneBridgeAccessibilityService.class
+            );
+
+            String expected = component.flattenToString();
+
+            String[] services = enabledServices.split(":");
+
+            for (String service : services) {
+
+                if (expected.equalsIgnoreCase(service.trim())) {
+                    return true;
+                }
+            }
+
+        } catch (Exception error) {
+
+            android.util.Log.e(
+                    "PHONE_BRIDGE",
+                    "Could not read accessibility status",
+                    error
+            );
+        }
+
+        return false;
+    }
+
+    private void refreshTouchFeature() {
+
+        if (touchFeatureDescription == null) {
+            return;
+        }
+
+        if (isTouchAccessibilityEnabled()) {
+
+            touchFeatureDescription.setText(
+                    "● کنترل لمسی فعال است"
+            );
+
+            touchFeatureDescription.setTextColor(green);
+
+        } else {
+
+            touchFeatureDescription.setText(
+                    "برای فعال‌سازی دستی، اینجا را لمس کنید"
+            );
+
+            touchFeatureDescription.setTextColor(
+                    Color.LTGRAY
+            );
+        }
+    }
+
+    private void openAccessibilitySettings() {
+
+        if (isTouchAccessibilityEnabled()) {
+
+            Toast.makeText(
+                    this,
+                    "سرویس کنترل لمسی فعال است",
+                    Toast.LENGTH_SHORT
+            ).show();
+
+            return;
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("فعال‌سازی کنترل لمسی")
+                .setMessage(
+                        "برای کنترل گوشی از طریق PHONE BRIDGE، " +
+                        "باید سرویس دسترس‌پذیری را به‌صورت دستی فعال کنید.\n\n" +
+                        "این سرویس امکان اجرای لمس و حرکت انگشت را دارد. " +
+                        "فقط زمانی فعالش کنید که خودتان با این دسترسی موافق هستید."
+                )
+                .setPositiveButton(
+                        "باز کردن تنظیمات",
+                        (dialog, which) -> {
+
+                            try {
+
+                                Intent intent = new Intent(
+                                        Settings.ACTION_ACCESSIBILITY_SETTINGS
+                                );
+
+                                startActivity(intent);
+
+                            } catch (Exception error) {
+
+                                Toast.makeText(
+                                        this,
+                                        "باز کردن تنظیمات ناموفق بود",
+                                        Toast.LENGTH_LONG
+                                ).show();
+                            }
+                        }
+                )
+                .setNegativeButton(
+                        "فعلاً نه",
+                        null
+                )
+                .show();
+    }
+
+    // --------------------------------------------------
+    // Status receiver
+    // --------------------------------------------------
 
     private void registerStatusReceiver() {
 
@@ -296,6 +436,10 @@ public class MainActivity extends Activity {
             );
         }
     }
+
+    // --------------------------------------------------
+    // Pairing
+    // --------------------------------------------------
 
     private void showPairDialog() {
 
@@ -437,6 +581,10 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
+    // --------------------------------------------------
+    // Notification permission
+    // --------------------------------------------------
+
     private void startConnection(String ip, String code) {
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -536,6 +684,10 @@ public class MainActivity extends Activity {
         startPendingConnection();
     }
 
+    // --------------------------------------------------
+    // Connection service
+    // --------------------------------------------------
+
     private void startConnectionService(
             String ip,
             String code
@@ -594,6 +746,10 @@ public class MainActivity extends Activity {
             ).show();
         }
     }
+
+    // --------------------------------------------------
+    // Screen capture
+    // --------------------------------------------------
 
     private void requestScreenCapture() {
 
@@ -722,6 +878,10 @@ public class MainActivity extends Activity {
         }
     }
 
+    // --------------------------------------------------
+    // Disconnect
+    // --------------------------------------------------
+
     private void disconnect() {
 
         Intent intent = new Intent(
@@ -751,6 +911,10 @@ public class MainActivity extends Activity {
             ).show();
         }
     }
+
+    // --------------------------------------------------
+    // Status display
+    // --------------------------------------------------
 
     private void updateStatus(String message, int colorCode) {
 
@@ -801,6 +965,10 @@ public class MainActivity extends Activity {
         );
     }
 
+    // --------------------------------------------------
+    // Feature cards
+    // --------------------------------------------------
+
     private void addFeature(
             String icon,
             String name,
@@ -850,6 +1018,12 @@ public class MainActivity extends Activity {
                 Color.LTGRAY
         );
 
+        if ("کنترل لمسی".equals(name)) {
+
+            touchFeatureDescription = desc;
+
+        }
+
         info.addView(title);
         info.addView(desc);
 
@@ -861,6 +1035,15 @@ public class MainActivity extends Activity {
                     v -> requestScreenCapture()
             );
 
+        } else if ("کنترل لمسی".equals(name)) {
+
+            item.setAlpha(1.0f);
+            item.setClickable(true);
+
+            item.setOnClickListener(
+                    v -> openAccessibilitySettings()
+            );
+
         } else {
 
             item.setAlpha(0.65f);
@@ -870,6 +1053,10 @@ public class MainActivity extends Activity {
         root.addView(item);
         space(10);
     }
+
+    // --------------------------------------------------
+    // UI helpers
+    // --------------------------------------------------
 
     private LinearLayout card() {
 
@@ -985,6 +1172,10 @@ public class MainActivity extends Activity {
                 getResources().getDisplayMetrics().density
         );
     }
+
+    // --------------------------------------------------
+    // Cleanup
+    // --------------------------------------------------
 
     @Override
     protected void onDestroy() {
