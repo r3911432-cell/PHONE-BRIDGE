@@ -5,8 +5,11 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
@@ -53,6 +56,15 @@ public class ScreenCaptureService extends Service {
 
     public static final String ACTION_FILE_EVENT =
         "com.phonebridge.FILE_EVENT";
+
+    public static final String ACTION_NOTIFICATION_RELAY =
+        "com.phonebridge.NOTIFICATION_RELAY";
+
+    private static final String PREFS_NAME =
+        "phone_bridge_settings";
+
+    private static final String PREF_NOTIFICATION_FORWARDING =
+        "notification_forwarding_enabled";
 
     public static final String EXTRA_IP = "ip";
     public static final String EXTRA_CODE = "code";
@@ -105,6 +117,23 @@ public class ScreenCaptureService extends Service {
 
     private volatile long lastFrameTime = 0;
 
+    private boolean notificationReceiverRegistered = false;
+
+    private final BroadcastReceiver notificationReceiver =
+        new BroadcastReceiver() {
+
+            @Override
+            public void onReceive(Context context, Intent intent) {
+
+                if (intent == null ||
+                    !ACTION_NOTIFICATION_RELAY.equals(intent.getAction())) {
+                    return;
+                }
+
+                forwardNotification(intent);
+            }
+        };
+
     public static boolean isConnected() {
         return connected;
     }
@@ -116,7 +145,155 @@ public class ScreenCaptureService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+
         createNotificationChannel();
+        registerNotificationReceiver();
+    }
+
+    // --------------------------------------------------
+    // Notification forwarding
+    // --------------------------------------------------
+
+    private void registerNotificationReceiver() {
+
+        if (notificationReceiverRegistered) {
+            return;
+        }
+
+        IntentFilter filter = new IntentFilter(
+            ACTION_NOTIFICATION_RELAY
+        );
+
+        try {
+
+            if (Build.VERSION.SDK_INT >= 33) {
+
+                registerReceiver(
+                    notificationReceiver,
+                    filter,
+                    Context.RECEIVER_NOT_EXPORTED
+                );
+
+            } else {
+
+                registerReceiver(
+                    notificationReceiver,
+                    filter
+                );
+            }
+
+            notificationReceiverRegistered = true;
+
+        } catch (Exception error) {
+
+            android.util.Log.e(
+                "PHONE_BRIDGE",
+                "Could not register notification receiver",
+                error
+            );
+        }
+    }
+
+    private boolean isNotificationForwardingEnabled() {
+
+        SharedPreferences preferences =
+            getSharedPreferences(
+                PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+
+        return preferences.getBoolean(
+            PREF_NOTIFICATION_FORWARDING,
+            false
+        );
+    }
+
+    private void forwardNotification(Intent intent) {
+
+        if (!isNotificationForwardingEnabled()) {
+            return;
+        }
+
+        PhoneBridgeClient client = bridgeClient;
+
+        if (!connected ||
+            stopping ||
+            client == null ||
+            !client.isPaired()) {
+            return;
+        }
+
+        String packageName =
+            intent.getStringExtra("package_name");
+
+        String title =
+            intent.getStringExtra("title");
+
+        String text =
+            intent.getStringExtra("text");
+
+        long timestamp =
+            intent.getLongExtra(
+                "timestamp",
+                System.currentTimeMillis()
+            );
+
+        if (packageName == null ||
+            packageName.trim().isEmpty()) {
+            return;
+        }
+
+        if (title == null) {
+            title = "";
+        }
+
+        if (text == null) {
+            text = "";
+        }
+
+        // Keep notification messages within protocol limits.
+        if (packageName.length() > 200) {
+            packageName = packageName.substring(0, 200);
+        }
+
+        if (title.length() > 700) {
+            title = title.substring(0, 700);
+        }
+
+        if (text.length() > 1800) {
+            text = text.substring(0, 1800);
+        }
+
+        try {
+
+            JSONObject data = new JSONObject();
+
+            data.put("package_name", packageName);
+            data.put("title", title);
+            data.put("text", text);
+            data.put("timestamp", timestamp);
+
+            boolean sent = client.sendMessage(
+                "NOTIFICATION",
+                data
+            );
+
+            if (!sent) {
+
+                android.util.Log.w(
+                    "PHONE_BRIDGE",
+                    "Notification was not sent"
+                );
+            }
+
+        } catch (Exception error) {
+
+            android.util.Log.e(
+                "PHONE_BRIDGE",
+                "Notification forwarding failed",
+                error
+            );
+        }
     }
 
     // --------------------------------------------------
@@ -1255,6 +1432,16 @@ public class ScreenCaptureService extends Service {
 
         stopScreenCapture(true);
         disconnectClient();
+
+        if (notificationReceiverRegistered) {
+
+            try {
+                unregisterReceiver(notificationReceiver);
+            } catch (Exception ignored) {
+            }
+
+            notificationReceiverRegistered = false;
+        }
 
         super.onDestroy();
     }
