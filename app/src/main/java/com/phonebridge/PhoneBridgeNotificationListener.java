@@ -23,44 +23,37 @@ public final class PhoneBridgeNotificationListener
     private static final String ACTION_RELAY =
         "com.phonebridge.NOTIFICATION_RELAY";
 
+    // These keys must match ScreenCaptureService.
     private static final String EXTRA_PACKAGE =
-        "notification_package";
+        "package_name";
 
     private static final String EXTRA_TITLE =
-        "notification_title";
+        "title";
 
     private static final String EXTRA_TEXT =
-        "notification_text";
+        "text";
 
     private static final String EXTRA_TIME =
-        "notification_time";
+        "timestamp";
 
     private volatile boolean listenerConnected = false;
 
     @Override
     public void onListenerConnected() {
-
         super.onListenerConnected();
 
         listenerConnected = true;
 
-        Log.i(
-            TAG,
-            "Notification listener connected."
-        );
+        Log.i(TAG, "Notification listener connected.");
     }
 
     @Override
     public void onListenerDisconnected() {
-
         listenerConnected = false;
 
         super.onListenerDisconnected();
 
-        Log.i(
-            TAG,
-            "Notification listener disconnected."
-        );
+        Log.i(TAG, "Notification listener disconnected.");
     }
 
     @Override
@@ -73,24 +66,21 @@ public final class PhoneBridgeNotificationListener
         }
 
         try {
-
-            // Forwarding is disabled by default.
             SharedPreferences preferences =
                 getSharedPreferences(
                     SETTINGS,
                     MODE_PRIVATE
                 );
 
-            boolean enabled = preferences.getBoolean(
-                PREF_ENABLED,
-                false
-            );
-
-            if (!enabled) {
+            // Explicit user opt-in is required.
+            if (!preferences.getBoolean(
+                    PREF_ENABLED,
+                    false
+                )) {
                 return;
             }
 
-            // Ignore notifications created by PHONE BRIDGE.
+            // Ignore PHONE-BRIDGE's own notifications.
             if (getPackageName().equals(sbn.getPackageName())) {
                 return;
             }
@@ -104,17 +94,13 @@ public final class PhoneBridgeNotificationListener
 
             int flags = notification.flags;
 
-            // Ignore grouped summary notifications.
-            if (
-                (flags & Notification.FLAG_GROUP_SUMMARY) != 0
-            ) {
+            // Ignore group summaries.
+            if ((flags & Notification.FLAG_GROUP_SUMMARY) != 0) {
                 return;
             }
 
             // Ignore ongoing notifications.
-            if (
-                (flags & Notification.FLAG_ONGOING_EVENT) != 0
-            ) {
+            if ((flags & Notification.FLAG_ONGOING_EVENT) != 0) {
                 return;
             }
 
@@ -135,7 +121,6 @@ public final class PhoneBridgeNotificationListener
                 );
 
             if (textValue == null) {
-
                 textValue = extras.getCharSequence(
                     Notification.EXTRA_BIG_TEXT
                 );
@@ -151,52 +136,36 @@ public final class PhoneBridgeNotificationListener
                 ? ""
                 : textValue.toString().trim();
 
-            // Do not forward empty notifications.
             if (title.isEmpty() && text.isEmpty()) {
                 return;
             }
 
-            // Keep notification messages bounded.
-            if (title.length() > 200) {
-                title = title.substring(0, 200);
+            // Limit forwarded data size.
+            if (packageName.length() > 200) {
+                packageName = packageName.substring(0, 200);
             }
 
-            if (text.length() > 1200) {
-                text = text.substring(0, 1200);
+            if (title.length() > 700) {
+                title = title.substring(0, 700);
             }
 
-            Intent intent = new Intent(
-                ACTION_RELAY
-            );
+            if (text.length() > 1800) {
+                text = text.substring(0, 1800);
+            }
 
-            intent.setPackage(
-                getPackageName()
-            );
+            Intent intent = new Intent(ACTION_RELAY);
 
-            intent.putExtra(
-                EXTRA_PACKAGE,
-                packageName
-            );
+            // Keep the broadcast inside PHONE-BRIDGE.
+            intent.setPackage(getPackageName());
 
-            intent.putExtra(
-                EXTRA_TITLE,
-                title
-            );
-
-            intent.putExtra(
-                EXTRA_TEXT,
-                text
-            );
-
-            intent.putExtra(
-                EXTRA_TIME,
-                sbn.getPostTime()
-            );
+            intent.putExtra(EXTRA_PACKAGE, packageName);
+            intent.putExtra(EXTRA_TITLE, title);
+            intent.putExtra(EXTRA_TEXT, text);
+            intent.putExtra(EXTRA_TIME, sbn.getPostTime());
 
             sendBroadcast(intent);
 
         } catch (Exception error) {
-
             Log.e(
                 TAG,
                 "Notification processing failed.",
@@ -207,9 +176,7 @@ public final class PhoneBridgeNotificationListener
 
     @Override
     public void onDestroy() {
-
         listenerConnected = false;
-
         super.onDestroy();
     }
 }
