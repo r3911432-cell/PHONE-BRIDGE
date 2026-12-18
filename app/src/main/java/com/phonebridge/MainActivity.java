@@ -2148,7 +2148,7 @@ public class MainActivity extends Activity {
         if ("نمایش صفحه گوشی".equals(name)) {
 
             item.setOnClickListener(
-                v -> requestScreenCapturePermission()
+                v -> requestScreenCapture()
             );
 
         } else if ("کنترل لمسی".equals(name)) {
@@ -2311,7 +2311,16 @@ public class MainActivity extends Activity {
 
         if (receiverRegistered) {
 
-            unregisterReceiver(statusReceiver);
+            try {
+                unregisterReceiver(statusReceiver);
+            } catch (IllegalArgumentException error) {
+                android.util.Log.w(
+                    "PHONE_BRIDGE",
+                    "Receiver was already unregistered",
+                    error
+                );
+            }
+
             receiverRegistered = false;
         }
 
