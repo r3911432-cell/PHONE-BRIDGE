@@ -223,18 +223,19 @@ public class ScreenCaptureService extends Service {
             return;
         }
 
+        // Match the exact extras sent by PhoneBridgeNotificationListener.
         String packageName =
-            intent.getStringExtra("package_name");
+            intent.getStringExtra("notification_package");
 
         String title =
-            intent.getStringExtra("title");
+            intent.getStringExtra("notification_title");
 
         String text =
-            intent.getStringExtra("text");
+            intent.getStringExtra("notification_text");
 
         long timestamp =
             intent.getLongExtra(
-                "timestamp",
+                "notification_time",
                 System.currentTimeMillis()
             );
 
@@ -251,17 +252,17 @@ public class ScreenCaptureService extends Service {
             text = "";
         }
 
-        // Keep notification messages within protocol limits.
-        if (packageName.length() > 200) {
-            packageName = packageName.substring(0, 200);
+        // Keep UTF-8 message size within protocol limits.
+        if (packageName.length() > 150) {
+            packageName = packageName.substring(0, 150);
         }
 
-        if (title.length() > 700) {
-            title = title.substring(0, 700);
+        if (title.length() > 150) {
+            title = title.substring(0, 150);
         }
 
-        if (text.length() > 1800) {
-            text = text.substring(0, 1800);
+        if (text.length() > 500) {
+            text = text.substring(0, 500);
         }
 
         try {
