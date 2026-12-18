@@ -112,6 +112,37 @@ public class PhoneBridgeClient {
                 sslContext.getSocketFactory(),
                 trustManager
             )
+            .hostnameVerifier((hostname, session) -> {
+
+                try {
+                    Certificate[] peerCertificates =
+                        session.getPeerCertificates();
+
+                    if (peerCertificates.length == 0) {
+                        return false;
+                    }
+
+                    byte[] peerDigest =
+                        MessageDigest.getInstance("SHA-256")
+                            .digest(peerCertificates[0].getEncoded());
+
+                    StringBuilder peerFingerprint =
+                        new StringBuilder();
+
+                    for (byte b : peerDigest) {
+                        peerFingerprint.append(
+                            String.format("%02x", b & 0xff)
+                        );
+                    }
+
+                    return FINGERPRINT.equals(
+                        peerFingerprint.toString()
+                    );
+
+                } catch (Exception error) {
+                    return false;
+                }
+            })
             .build();
     }
 
