@@ -1,3 +1,4 @@
+
 package com.phonebridge;
 
 import android.app.Notification;
@@ -277,11 +278,12 @@ public class ScreenCaptureService extends Service {
         }
     }
 
+    // اصلاح کامپایل: سازنده PhoneBridgeClient ممکن است Exception بدهد.
     private void connectClient(
         String ip,
         String code,
         int startId
-    ) {
+    ) throws Exception {
 
         disconnectClient();
 
