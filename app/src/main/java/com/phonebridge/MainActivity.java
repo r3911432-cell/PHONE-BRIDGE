@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -28,15 +29,21 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.Locale;
+
 public class MainActivity extends Activity {
 
     private static final int REQUEST_SCREEN_CAPTURE = 501;
     private static final int REQUEST_NOTIFICATIONS = 502;
+    private static final int REQUEST_PICK_FILE = 503;
+    private static final int REQUEST_SAVE_FILE = 504;
 
     private LinearLayout root;
+
     private TextView status;
     private TextView detail;
     private TextView touchFeatureDescription;
+    private TextView fileFeatureDescription;
 
     private Button connectButton;
     private Button disconnectButton;
@@ -52,41 +59,72 @@ public class MainActivity extends Activity {
     private String pendingConnectionIp;
     private String pendingConnectionCode;
 
+    private String pendingIncomingFileId;
+    private String pendingIncomingFileName;
+    private String pendingIncomingFileMime;
+
     private final BroadcastReceiver statusReceiver =
         new BroadcastReceiver() {
 
             @Override
             public void onReceive(Context context, Intent intent) {
 
-                if (!ScreenCaptureService.ACTION_STATUS.equals(
-                        intent.getAction())) {
-                    return;
-                }
+                String action = intent.getAction();
 
-                String message = intent.getStringExtra(
+                if (ScreenCaptureService.ACTION_STATUS.equals(action)) {
+
+                    String message = intent.getStringExtra(
                         ScreenCaptureService.EXTRA_MESSAGE
-                );
+                    );
 
-                int color = intent.getIntExtra(
+                    int color = intent.getIntExtra(
                         ScreenCaptureService.EXTRA_COLOR,
                         0
-                );
+                    );
 
-                if (message == null) {
-                    message = "وضعیت نامشخص";
+                    if (message == null) {
+                        message = "وضعیت نامشخص";
+                    }
+
+                    updateStatus(message, color);
+
+                } else if (
+                    ScreenCaptureService.ACTION_FILE_EVENT.equals(action)
+                ) {
+
+                    handleFileEvent(intent);
                 }
-
-                updateStatus(message, color);
             }
         };
+
+    // --------------------------------------------------
+    // Lifecycle
+    // --------------------------------------------------
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
 
         super.onCreate(savedInstanceState);
 
-        getWindow().setStatusBarColor(Color.rgb(10, 13, 28));
-        getWindow().setNavigationBarColor(Color.rgb(10, 13, 28));
+        getWindow().setStatusBarColor(
+            Color.rgb(10, 13, 28)
+        );
+
+        getWindow().setNavigationBarColor(
+            Color.rgb(10, 13, 28)
+        );
+
+        if (savedInstanceState != null) {
+
+            pendingIncomingFileId =
+                savedInstanceState.getString("pending_file_id");
+
+            pendingIncomingFileName =
+                savedInstanceState.getString("pending_file_name");
+
+            pendingIncomingFileMime =
+                savedInstanceState.getString("pending_file_mime");
+        }
 
         buildInterface();
         registerStatusReceiver();
@@ -100,36 +138,76 @@ public class MainActivity extends Activity {
         super.onResume();
 
         refreshTouchFeature();
+        refreshConnectionStatus();
     }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+
+        outState.putString(
+            "pending_file_id",
+            pendingIncomingFileId
+        );
+
+        outState.putString(
+            "pending_file_name",
+            pendingIncomingFileName
+        );
+
+        outState.putString(
+            "pending_file_mime",
+            pendingIncomingFileMime
+        );
+
+        super.onSaveInstanceState(outState);
+    }
+
+    // --------------------------------------------------
+    // Main interface
+    // --------------------------------------------------
 
     private void buildInterface() {
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(10, 13, 28));
+
+        scroll.setBackgroundColor(
+            Color.rgb(10, 13, 28)
+        );
 
         root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(28), dp(20), dp(25));
+
+        root.setOrientation(
+            LinearLayout.VERTICAL
+        );
+
+        root.setPadding(
+            dp(20),
+            dp(28),
+            dp(20),
+            dp(25)
+        );
 
         scroll.addView(root);
 
         TextView logo = text(
-                "◈ PHONE BRIDGE",
-                27,
-                blue
+            "◈ PHONE BRIDGE",
+            27,
+            blue
         );
 
         logo.setTypeface(Typeface.DEFAULT_BOLD);
         logo.setGravity(Gravity.CENTER);
+
         root.addView(logo);
 
         TextView subtitle = text(
-                "YOUR DEVICES. ONE BRIDGE.",
-                11,
-                Color.LTGRAY
+            "YOUR DEVICES. ONE BRIDGE.",
+            11,
+            Color.LTGRAY
         );
 
         subtitle.setGravity(Gravity.CENTER);
+
         root.addView(subtitle);
 
         space(30);
@@ -137,62 +215,65 @@ public class MainActivity extends Activity {
         LinearLayout connection = card();
 
         TextView connectionTitle = text(
-                "وضعیت اتصال",
-                20,
-                Color.WHITE
+            "وضعیت اتصال",
+            20,
+            Color.WHITE
         );
 
         connectionTitle.setTypeface(
-                null,
-                Typeface.BOLD
+            null,
+            Typeface.BOLD
         );
 
         connection.addView(connectionTitle);
+
         spaceIn(connection, 12);
 
         status = text(
-                "● قطع اتصال",
-                17,
-                red
+            "● قطع اتصال",
+            17,
+            red
         );
 
         connection.addView(status);
 
         detail = text(
-                "هنوز دستگاهی متصل نشده است.",
-                13,
-                Color.LTGRAY
+            "هنوز دستگاهی متصل نشده است.",
+            13,
+            Color.LTGRAY
         );
 
         LinearLayout.LayoutParams detailParams =
-                new LinearLayout.LayoutParams(-1, -2);
+            new LinearLayout.LayoutParams(-1, -2);
 
         detailParams.topMargin = dp(8);
+
         detail.setLayoutParams(detailParams);
 
         connection.addView(detail);
 
         connectButton = button(
-                "اتصال به لپ‌تاپ  +",
-                blue
+            "اتصال به لپ‌تاپ  +",
+            blue
         );
 
         connectButton.setOnClickListener(
-                v -> showPairDialog()
+            v -> showPairDialog()
         );
 
         connection.addView(connectButton);
 
         disconnectButton = button(
-                "قطع اتصال",
-                red
+            "قطع اتصال",
+            red
         );
 
         disconnectButton.setOnClickListener(
-                v -> disconnect()
+            v -> disconnect()
         );
 
         disconnectButton.setVisibility(View.GONE);
+
         connection.addView(disconnectButton);
 
         root.addView(connection);
@@ -200,14 +281,14 @@ public class MainActivity extends Activity {
         space(24);
 
         TextView featuresTitle = text(
-                "امکانات اصلی",
-                21,
-                Color.WHITE
+            "امکانات اصلی",
+            21,
+            Color.WHITE
         );
 
         featuresTitle.setTypeface(
-                null,
-                Typeface.BOLD
+            null,
+            Typeface.BOLD
         );
 
         root.addView(featuresTitle);
@@ -215,61 +296,57 @@ public class MainActivity extends Activity {
         space(12);
 
         addFeature(
-                "▣",
-                "نمایش صفحه گوشی",
-                "ارسال تصویر زنده به کامپیوتر",
-                blue,
-                true
+            "▣",
+            "نمایش صفحه گوشی",
+            "ارسال تصویر زنده به کامپیوتر",
+            blue
         );
 
         addFeature(
-                "⌁",
-                "کنترل لمسی",
-                "در حال بررسی وضعیت...",
-                purple,
-                false
+            "⌁",
+            "کنترل لمسی",
+            "در حال بررسی وضعیت...",
+            purple
         );
 
         addFeature(
-                "♫",
-                "انتقال صدا",
-                "این قابلیت هنوز آماده نیست",
-                blue,
-                false
+            "♫",
+            "انتقال صدا",
+            "این قابلیت هنوز آماده نیست",
+            blue
         );
 
         addFeature(
-                "⇄",
-                "انتقال فایل",
-                "این قابلیت هنوز آماده نیست",
-                purple,
-                false
+            "⇄",
+            "انتقال فایل",
+            "ارسال و دریافت فایل با تأیید شما",
+            purple
         );
 
         addFeature(
-                "♧",
-                "اعلان‌ها",
-                "این قابلیت هنوز آماده نیست",
-                blue,
-                false
+            "♧",
+            "اعلان‌ها",
+            "این قابلیت هنوز آماده نیست",
+            blue
         );
 
         space(24);
 
         TextView footer = text(
-                "PHONE BRIDGE • VERSION 1.0",
-                11,
-                Color.GRAY
+            "PHONE BRIDGE • VERSION 1.0",
+            11,
+            Color.GRAY
         );
 
         footer.setGravity(Gravity.CENTER);
+
         root.addView(footer);
 
         setContentView(scroll);
     }
 
     // --------------------------------------------------
-    // Accessibility status
+    // Accessibility
     // --------------------------------------------------
 
     private boolean isTouchAccessibilityEnabled() {
@@ -277,27 +354,31 @@ public class MainActivity extends Activity {
         try {
 
             String enabledServices =
-                    Settings.Secure.getString(
-                            getContentResolver(),
-                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                    );
+                Settings.Secure.getString(
+                    getContentResolver(),
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                );
 
             if (enabledServices == null) {
                 return false;
             }
 
             ComponentName component = new ComponentName(
-                    this,
-                    PhoneBridgeAccessibilityService.class
+                this,
+                PhoneBridgeAccessibilityService.class
             );
 
-            String expected = component.flattenToString();
+            String expected =
+                component.flattenToString();
 
-            String[] services = enabledServices.split(":");
+            String[] services =
+                enabledServices.split(":");
 
             for (String service : services) {
 
-                if (expected.equalsIgnoreCase(service.trim())) {
+                if (expected.equalsIgnoreCase(
+                    service.trim()
+                )) {
                     return true;
                 }
             }
@@ -305,9 +386,9 @@ public class MainActivity extends Activity {
         } catch (Exception error) {
 
             android.util.Log.e(
-                    "PHONE_BRIDGE",
-                    "Could not read accessibility status",
-                    error
+                "PHONE_BRIDGE",
+                "Accessibility status error",
+                error
             );
         }
 
@@ -323,7 +404,7 @@ public class MainActivity extends Activity {
         if (isTouchAccessibilityEnabled()) {
 
             touchFeatureDescription.setText(
-                    "● کنترل لمسی فعال است"
+                "● کنترل لمسی فعال است"
             );
 
             touchFeatureDescription.setTextColor(green);
@@ -331,11 +412,11 @@ public class MainActivity extends Activity {
         } else {
 
             touchFeatureDescription.setText(
-                    "برای فعال‌سازی دستی، اینجا را لمس کنید"
+                "برای فعال‌سازی دستی، اینجا را لمس کنید"
             );
 
             touchFeatureDescription.setTextColor(
-                    Color.LTGRAY
+                Color.LTGRAY
             );
         }
     }
@@ -345,94 +426,109 @@ public class MainActivity extends Activity {
         if (isTouchAccessibilityEnabled()) {
 
             Toast.makeText(
-                    this,
-                    "سرویس کنترل لمسی فعال است",
-                    Toast.LENGTH_SHORT
+                this,
+                "سرویس کنترل لمسی فعال است",
+                Toast.LENGTH_SHORT
             ).show();
 
             return;
         }
 
         new AlertDialog.Builder(this)
-                .setTitle("فعال‌سازی کنترل لمسی")
-                .setMessage(
-                        "برای کنترل گوشی از طریق PHONE BRIDGE، " +
-                        "باید سرویس دسترس‌پذیری را به‌صورت دستی فعال کنید.\n\n" +
-                        "این سرویس امکان اجرای لمس و حرکت انگشت را دارد. " +
-                        "فقط زمانی فعالش کنید که خودتان با این دسترسی موافق هستید."
-                )
-                .setPositiveButton(
-                        "باز کردن تنظیمات",
-                        (dialog, which) -> {
 
-                            try {
+            .setTitle("فعال‌سازی کنترل لمسی")
 
-                                Intent intent = new Intent(
-                                        Settings.ACTION_ACCESSIBILITY_SETTINGS
-                                );
+            .setMessage(
+                "برای کنترل گوشی از طریق PHONE BRIDGE، " +
+                "باید سرویس دسترس‌پذیری را به‌صورت دستی فعال کنید.\n\n" +
+                "این سرویس امکان اجرای لمس و حرکت انگشت را دارد. " +
+                "فقط زمانی فعالش کنید که خودتان با این دسترسی موافق هستید."
+            )
 
-                                startActivity(intent);
+            .setPositiveButton(
+                "باز کردن تنظیمات",
+                (dialog, which) -> {
 
-                            } catch (Exception error) {
+                    try {
 
-                                Toast.makeText(
-                                        this,
-                                        "باز کردن تنظیمات ناموفق بود",
-                                        Toast.LENGTH_LONG
-                                ).show();
-                            }
-                        }
-                )
-                .setNegativeButton(
-                        "فعلاً نه",
-                        null
-                )
-                .show();
+                        startActivity(
+                            new Intent(
+                                Settings.ACTION_ACCESSIBILITY_SETTINGS
+                            )
+                        );
+
+                    } catch (Exception error) {
+
+                        Toast.makeText(
+                            this,
+                            "باز کردن تنظیمات ناموفق بود",
+                            Toast.LENGTH_LONG
+                        ).show();
+                    }
+                }
+            )
+
+            .setNegativeButton(
+                "فعلاً نه",
+                null
+            )
+
+            .show();
     }
 
     // --------------------------------------------------
-    // Status receiver
+    // Broadcast receiver
     // --------------------------------------------------
 
     private void registerStatusReceiver() {
 
-        IntentFilter filter = new IntentFilter(
-                ScreenCaptureService.ACTION_STATUS
+        IntentFilter filter = new IntentFilter();
+
+        filter.addAction(
+            ScreenCaptureService.ACTION_STATUS
+        );
+
+        filter.addAction(
+            ScreenCaptureService.ACTION_FILE_EVENT
         );
 
         if (Build.VERSION.SDK_INT >= 33) {
 
             registerReceiver(
-                    statusReceiver,
-                    filter,
-                    Context.RECEIVER_NOT_EXPORTED
+                statusReceiver,
+                filter,
+                Context.RECEIVER_NOT_EXPORTED
             );
 
         } else {
 
             registerReceiver(
-                    statusReceiver,
-                    filter
+                statusReceiver,
+                filter
             );
         }
 
         receiverRegistered = true;
     }
 
+    // --------------------------------------------------
+    // Connection status
+    // --------------------------------------------------
+
     private void refreshConnectionStatus() {
 
         if (ScreenCaptureService.isConnected()) {
 
             updateStatus(
-                    "اتصال برقرار است",
-                    2
+                "اتصال برقرار است",
+                2
             );
 
         } else if (ScreenCaptureService.isConnecting()) {
 
             updateStatus(
-                    "در حال اتصال...",
-                    1
+                "در حال اتصال...",
+                1
             );
         }
     }
@@ -443,47 +539,57 @@ public class MainActivity extends Activity {
 
     private void showPairDialog() {
 
-        if (ScreenCaptureService.isConnected() ||
-                ScreenCaptureService.isConnecting()) {
+        if (
+            ScreenCaptureService.isConnected() ||
+            ScreenCaptureService.isConnecting()
+        ) {
 
             Toast.makeText(
-                    this,
-                    "اتصال یا درخواست اتصال از قبل فعال است",
-                    Toast.LENGTH_SHORT
+                this,
+                "اتصال یا درخواست اتصال از قبل فعال است",
+                Toast.LENGTH_SHORT
             ).show();
 
             return;
         }
 
         LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
+
+        layout.setOrientation(
+            LinearLayout.VERTICAL
+        );
+
         layout.setPadding(
-                dp(22),
-                dp(18),
-                dp(22),
-                dp(10)
+            dp(22),
+            dp(18),
+            dp(22),
+            dp(10)
         );
 
         TextView title = text(
-                "جفت‌سازی دستگاه",
-                20,
-                Color.WHITE
+            "جفت‌سازی دستگاه",
+            20,
+            Color.WHITE
         );
 
-        title.setTypeface(null, Typeface.BOLD);
+        title.setTypeface(
+            null,
+            Typeface.BOLD
+        );
+
         layout.addView(title);
 
         TextView description = text(
-                "آدرس IP لپ‌تاپ و کد ۶ رقمی نمایش‌داده‌شده در ویندوز را وارد کنید.",
-                14,
-                Color.LTGRAY
+            "آدرس IP لپ‌تاپ و کد ۶ رقمی نمایش‌داده‌شده در ویندوز را وارد کنید.",
+            14,
+            Color.LTGRAY
         );
 
         description.setPadding(
-                0,
-                dp(12),
-                0,
-                dp(15)
+            0,
+            dp(12),
+            0,
+            dp(15)
         );
 
         layout.addView(description);
@@ -491,7 +597,7 @@ public class MainActivity extends Activity {
         EditText ipInput = new EditText(this);
 
         ipInput.setHint(
-                "IP لپ‌تاپ، مثال: 192.168.1.104"
+            "IP لپ‌تاپ، مثال: 192.168.1.104"
         );
 
         ipInput.setTextColor(Color.WHITE);
@@ -500,8 +606,8 @@ public class MainActivity extends Activity {
         ipInput.setSingleLine(true);
 
         ipInput.setInputType(
-                InputType.TYPE_CLASS_TEXT |
-                InputType.TYPE_TEXT_VARIATION_URI
+            InputType.TYPE_CLASS_TEXT |
+            InputType.TYPE_TEXT_VARIATION_URI
         );
 
         layout.addView(ipInput);
@@ -512,53 +618,57 @@ public class MainActivity extends Activity {
         codeInput.setTextColor(Color.WHITE);
         codeInput.setHintTextColor(Color.GRAY);
         codeInput.setTextSize(24);
+
         codeInput.setGravity(Gravity.CENTER);
 
         codeInput.setInputType(
-                InputType.TYPE_CLASS_NUMBER
+            InputType.TYPE_CLASS_NUMBER
         );
 
-        codeInput.setFilters(new InputFilter[]{
+        codeInput.setFilters(
+            new InputFilter[]{
                 new InputFilter.LengthFilter(6)
-        });
+            }
+        );
 
         LinearLayout.LayoutParams codeParams =
-                new LinearLayout.LayoutParams(-1, -2);
+            new LinearLayout.LayoutParams(-1, -2);
 
         codeParams.topMargin = dp(12);
+
         codeInput.setLayoutParams(codeParams);
 
         layout.addView(codeInput);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(layout)
-                .setNegativeButton(
-                        "لغو",
-                        (d, w) -> d.dismiss()
-                )
-                .setPositiveButton("اتصال", null)
-                .create();
+            .setView(layout)
+            .setNegativeButton(
+                "لغو",
+                (d, w) -> d.dismiss()
+            )
+            .setPositiveButton("اتصال", null)
+            .create();
 
         dialog.setOnShowListener(d -> {
 
             Button confirm = dialog.getButton(
-                    AlertDialog.BUTTON_POSITIVE
+                AlertDialog.BUTTON_POSITIVE
             );
 
             confirm.setOnClickListener(v -> {
 
                 String ip = ipInput.getText()
-                        .toString()
-                        .trim();
+                    .toString()
+                    .trim();
 
                 String code = codeInput.getText()
-                        .toString()
-                        .trim();
+                    .toString()
+                    .trim();
 
                 if (ip.isEmpty()) {
 
                     ipInput.setError(
-                            "آدرس IP را وارد کنید"
+                        "آدرس IP را وارد کنید"
                     );
 
                     return;
@@ -567,13 +677,14 @@ public class MainActivity extends Activity {
                 if (!code.matches("\\d{6}")) {
 
                     codeInput.setError(
-                            "کد باید دقیقاً ۶ رقم باشد"
+                        "کد باید دقیقاً ۶ رقم باشد"
                     );
 
                     return;
                 }
 
                 dialog.dismiss();
+
                 startConnection(ip, code);
             });
         });
@@ -585,44 +696,55 @@ public class MainActivity extends Activity {
     // Notification permission
     // --------------------------------------------------
 
-    private void startConnection(String ip, String code) {
+    private void startConnection(
+        String ip,
+        String code
+    ) {
 
-        if (Build.VERSION.SDK_INT >= 33 &&
-                checkSelfPermission(
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED) {
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
 
             pendingConnectionIp = ip;
             pendingConnectionCode = code;
 
             new AlertDialog.Builder(this)
-                    .setTitle("اجازه اعلان PHONE BRIDGE")
-                    .setMessage(
-                        "برای نمایش وضعیت اتصال و فعالیت سرویس، " +
-                        "اجازه ارسال اعلان لازم است. " +
-                        "بدون این اجازه نیز می‌توانید اتصال را ادامه دهید."
-                    )
-                    .setPositiveButton(
-                        "اجازه و ادامه",
-                        (dialog, which) -> {
 
-                            requestPermissions(
-                                new String[]{
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                },
-                                REQUEST_NOTIFICATIONS
-                            );
-                        }
-                    )
-                    .setNegativeButton(
-                        "بدون اعلان ادامه بده",
-                        (dialog, which) ->
-                            startPendingConnection()
-                    )
-                    .setOnCancelListener(
-                        dialog -> clearPendingConnection()
-                    )
-                    .show();
+                .setTitle("اجازه اعلان PHONE BRIDGE")
+
+                .setMessage(
+                    "برای نمایش وضعیت اتصال و فعالیت سرویس، " +
+                    "اجازه ارسال اعلان لازم است. " +
+                    "بدون این اجازه نیز می‌توانید اتصال را ادامه دهید."
+                )
+
+                .setPositiveButton(
+                    "اجازه و ادامه",
+                    (dialog, which) -> {
+
+                        requestPermissions(
+                            new String[]{
+                                Manifest.permission.POST_NOTIFICATIONS
+                            },
+                            REQUEST_NOTIFICATIONS
+                        );
+                    }
+                )
+
+                .setNegativeButton(
+                    "بدون اعلان ادامه بده",
+                    (dialog, which) ->
+                        startPendingConnection()
+                )
+
+                .setOnCancelListener(
+                    dialog -> clearPendingConnection()
+                )
+
+                .show();
 
             return;
         }
@@ -652,15 +774,15 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(
-            int requestCode,
-            String[] permissions,
-            int[] grantResults
+        int requestCode,
+        String[] permissions,
+        int[] grantResults
     ) {
 
         super.onRequestPermissionsResult(
-                requestCode,
-                permissions,
-                grantResults
+            requestCode,
+            permissions,
+            grantResults
         );
 
         if (requestCode != REQUEST_NOTIFICATIONS) {
@@ -668,53 +790,49 @@ public class MainActivity extends Activity {
         }
 
         boolean granted =
-                grantResults.length > 0 &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            grantResults.length > 0 &&
+            grantResults[0] ==
+                PackageManager.PERMISSION_GRANTED;
 
         if (!granted) {
 
             Toast.makeText(
-                    this,
-                    "بدون اجازه اعلان ادامه می‌دهیم. " +
-                    "وضعیت سرویس ممکن است فقط در Task Manager دیده شود.",
-                    Toast.LENGTH_LONG
+                this,
+                "بدون اجازه اعلان ادامه می‌دهیم.",
+                Toast.LENGTH_LONG
             ).show();
         }
 
         startPendingConnection();
     }
 
-    // --------------------------------------------------
-    // Connection service
-    // --------------------------------------------------
-
     private void startConnectionService(
-            String ip,
-            String code
+        String ip,
+        String code
     ) {
 
         Intent intent = new Intent(
-                this,
-                ScreenCaptureService.class
+            this,
+            ScreenCaptureService.class
         );
 
         intent.setAction(
-                ScreenCaptureService.ACTION_CONNECT
+            ScreenCaptureService.ACTION_CONNECT
         );
 
         intent.putExtra(
-                ScreenCaptureService.EXTRA_IP,
-                ip
+            ScreenCaptureService.EXTRA_IP,
+            ip
         );
 
         intent.putExtra(
-                ScreenCaptureService.EXTRA_CODE,
-                code
+            ScreenCaptureService.EXTRA_CODE,
+            code
         );
 
         updateStatus(
-                "در حال اتصال...",
-                1
+            "در حال اتصال...",
+            1
         );
 
         connectButton.setEnabled(false);
@@ -722,11 +840,8 @@ public class MainActivity extends Activity {
         try {
 
             if (Build.VERSION.SDK_INT >= 26) {
-
                 startForegroundService(intent);
-
             } else {
-
                 startService(intent);
             }
 
@@ -735,14 +850,14 @@ public class MainActivity extends Activity {
             connectButton.setEnabled(true);
 
             updateStatus(
-                    "خطا در شروع سرویس",
-                    0
+                "خطا در شروع سرویس",
+                0
             );
 
             Toast.makeText(
-                    this,
-                    error.getMessage(),
-                    Toast.LENGTH_LONG
+                this,
+                error.getMessage(),
+                Toast.LENGTH_LONG
             ).show();
         }
     }
@@ -756,9 +871,9 @@ public class MainActivity extends Activity {
         if (!ScreenCaptureService.isConnected()) {
 
             Toast.makeText(
-                    this,
-                    "ابتدا به لپ‌تاپ متصل شوید",
-                    Toast.LENGTH_SHORT
+                this,
+                "ابتدا به لپ‌تاپ متصل شوید",
+                Toast.LENGTH_SHORT
             ).show();
 
             return;
@@ -767,63 +882,653 @@ public class MainActivity extends Activity {
         try {
 
             MediaProjectionManager manager =
-                    (MediaProjectionManager)
-                    getSystemService(
-                            Context.MEDIA_PROJECTION_SERVICE
-                    );
+                (MediaProjectionManager)
+                getSystemService(
+                    Context.MEDIA_PROJECTION_SERVICE
+                );
 
             if (manager == null) {
 
                 Toast.makeText(
-                        this,
-                        "سرویس ضبط صفحه در دسترس نیست",
-                        Toast.LENGTH_LONG
+                    this,
+                    "سرویس ضبط صفحه در دسترس نیست",
+                    Toast.LENGTH_LONG
                 ).show();
 
                 return;
             }
 
-            Intent captureIntent =
-                    manager.createScreenCaptureIntent();
-
             startActivityForResult(
-                    captureIntent,
-                    REQUEST_SCREEN_CAPTURE
+                manager.createScreenCaptureIntent(),
+                REQUEST_SCREEN_CAPTURE
             );
 
         } catch (Exception error) {
 
             Toast.makeText(
-                    this,
-                    "خطا: " + error.getMessage(),
-                    Toast.LENGTH_LONG
+                this,
+                "خطا: " + error.getMessage(),
+                Toast.LENGTH_LONG
             ).show();
         }
     }
 
+    // --------------------------------------------------
+    // File transfer menu
+    // --------------------------------------------------
+
+    private void showFileTransferMenu() {
+
+        if (!ScreenCaptureService.isConnected()) {
+
+            Toast.makeText(
+                this,
+                "ابتدا به لپ‌تاپ متصل شوید",
+                Toast.LENGTH_SHORT
+            ).show();
+
+            return;
+        }
+
+        new AlertDialog.Builder(this)
+
+            .setTitle("انتقال فایل")
+
+            .setMessage(
+                "برای ارسال فایل از گوشی، گزینه زیر را انتخاب کنید.\n\n" +
+                "فایل دریافتی از ویندوز نیز با درخواست جداگانه نمایش داده می‌شود."
+            )
+
+            .setPositiveButton(
+                "انتخاب فایل برای ارسال",
+                (dialog, which) ->
+                    chooseFileToSend()
+            )
+
+            .setNegativeButton(
+                "بستن",
+                null
+            )
+
+            .show();
+    }
+
+    private void chooseFileToSend() {
+
+        Intent intent = new Intent(
+            Intent.ACTION_OPEN_DOCUMENT
+        );
+
+        intent.addCategory(
+            Intent.CATEGORY_OPENABLE
+        );
+
+        intent.setType("*/*");
+
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION |
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
+
+        try {
+
+            startActivityForResult(
+                intent,
+                REQUEST_PICK_FILE
+            );
+
+        } catch (Exception error) {
+
+            Toast.makeText(
+                this,
+                "باز کردن انتخابگر فایل ناموفق بود",
+                Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    private void sendSelectedFile(Uri uri, Intent resultData) {
+
+        if (uri == null) {
+            return;
+        }
+
+        try {
+
+            int flags = resultData.getFlags() &
+                Intent.FLAG_GRANT_READ_URI_PERMISSION;
+
+            if (flags != 0) {
+
+                getContentResolver()
+                    .takePersistableUriPermission(
+                        uri,
+                        flags
+                    );
+            }
+
+        } catch (SecurityException error) {
+
+            // The temporary URI permission may still be sufficient
+            // for the active selection and transfer.
+            android.util.Log.w(
+                "PHONE_BRIDGE",
+                "Persistent URI permission unavailable",
+                error
+            );
+        }
+
+        Intent serviceIntent = new Intent(
+            this,
+            ScreenCaptureService.class
+        );
+
+        serviceIntent.setAction(
+            ScreenCaptureService.ACTION_FILE_SEND
+        );
+
+        serviceIntent.putExtra(
+            ScreenCaptureService.EXTRA_FILE_URI,
+            uri
+        );
+
+        try {
+
+            startService(serviceIntent);
+
+            updateFileDescription(
+                "فایل برای ارسال آماده می‌شود"
+            );
+
+        } catch (Exception error) {
+
+            Toast.makeText(
+                this,
+                "شروع ارسال فایل ناموفق بود",
+                Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    // --------------------------------------------------
+    // Incoming file offer
+    // --------------------------------------------------
+
+    private void handleFileEvent(Intent intent) {
+
+        String eventType = intent.getStringExtra(
+            ScreenCaptureService.EXTRA_FILE_EVENT_TYPE
+        );
+
+        if (eventType == null) {
+            return;
+        }
+
+        switch (eventType) {
+
+            case "FILE_OFFER":
+
+                showIncomingFileOffer(intent);
+                break;
+
+            case "FILE_PROGRESS":
+
+                long transferred = intent.getLongExtra(
+                    ScreenCaptureService.EXTRA_FILE_TRANSFERRED,
+                    0
+                );
+
+                long total = intent.getLongExtra(
+                    ScreenCaptureService.EXTRA_FILE_TOTAL,
+                    0
+                );
+
+                boolean sending = intent.getBooleanExtra(
+                    ScreenCaptureService.EXTRA_FILE_SENDING,
+                    false
+                );
+
+                showFileProgress(
+                    transferred,
+                    total,
+                    sending
+                );
+
+                break;
+
+            case "FILE_COMPLETED":
+
+                String completedName =
+                    intent.getStringExtra(
+                        ScreenCaptureService.EXTRA_FILE_NAME
+                    );
+
+                updateFileDescription(
+                    "انتقال کامل شد: " +
+                    (completedName == null
+                        ? ""
+                        : completedName)
+                );
+
+                Toast.makeText(
+                    this,
+                    "انتقال فایل کامل شد",
+                    Toast.LENGTH_LONG
+                ).show();
+
+                break;
+
+            case "FILE_ERROR":
+
+                String error =
+                    intent.getStringExtra(
+                        ScreenCaptureService.EXTRA_FILE_ERROR
+                    );
+
+                updateFileDescription(
+                    "خطای انتقال فایل"
+                );
+
+                Toast.makeText(
+                    this,
+                    error == null
+                        ? "انتقال فایل ناموفق بود"
+                        : error,
+                    Toast.LENGTH_LONG
+                ).show();
+
+                break;
+        }
+    }
+
+    private void showIncomingFileOffer(Intent intent) {
+
+        String id = intent.getStringExtra(
+            ScreenCaptureService.EXTRA_FILE_ID
+        );
+
+        String name = intent.getStringExtra(
+            ScreenCaptureService.EXTRA_FILE_NAME
+        );
+
+        long size = intent.getLongExtra(
+            ScreenCaptureService.EXTRA_FILE_SIZE,
+            0
+        );
+
+        String mime = intent.getStringExtra(
+            ScreenCaptureService.EXTRA_FILE_MIME
+        );
+
+        if (
+            id == null ||
+            !id.matches("[0-9a-f]{32}") ||
+            name == null ||
+            size <= 0
+        ) {
+            return;
+        }
+
+        if (pendingIncomingFileId != null) {
+
+            rejectIncomingFile(id);
+
+            return;
+        }
+
+        pendingIncomingFileId = id;
+        pendingIncomingFileName = name;
+
+        pendingIncomingFileMime =
+            isValidMimeType(mime)
+                ? mime
+                : "*/*";
+
+        new AlertDialog.Builder(this)
+
+            .setTitle("درخواست دریافت فایل")
+
+            .setMessage(
+                "یک دستگاه می‌خواهد فایلی به گوشی ارسال کند.\n\n" +
+                "نام فایل: " + name + "\n" +
+                "حجم: " + formatSize(size) + "\n" +
+                "نوع: " + pendingIncomingFileMime + "\n\n" +
+                "آیا دریافت این فایل را تأیید می‌کنید؟"
+            )
+
+            .setPositiveButton(
+                "انتخاب محل ذخیره",
+                (dialog, which) ->
+                    chooseDestinationForIncomingFile()
+            )
+
+            .setNegativeButton(
+                "رد درخواست",
+                (dialog, which) ->
+                    rejectPendingIncomingFile()
+            )
+
+            .setOnCancelListener(
+                dialog ->
+                    rejectPendingIncomingFile()
+            )
+
+            .show();
+    }
+
+    private boolean isValidMimeType(String mime) {
+
+        if (mime == null || mime.length() > 127) {
+            return false;
+        }
+
+        return mime.matches(
+            "[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+*-]+"
+        );
+    }
+
+    private void chooseDestinationForIncomingFile() {
+
+        if (pendingIncomingFileId == null) {
+            return;
+        }
+
+        Intent intent = new Intent(
+            Intent.ACTION_CREATE_DOCUMENT
+        );
+
+        intent.addCategory(
+            Intent.CATEGORY_OPENABLE
+        );
+
+        intent.setType(
+            pendingIncomingFileMime == null
+                ? "*/*"
+                : pendingIncomingFileMime
+        );
+
+        intent.putExtra(
+            Intent.EXTRA_TITLE,
+            pendingIncomingFileName == null
+                ? "received_file"
+                : pendingIncomingFileName
+        );
+
+        intent.addFlags(
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
+            Intent.FLAG_GRANT_READ_URI_PERMISSION |
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+        );
+
+        try {
+
+            startActivityForResult(
+                intent,
+                REQUEST_SAVE_FILE
+            );
+
+        } catch (Exception error) {
+
+            rejectPendingIncomingFile();
+
+            Toast.makeText(
+                this,
+                "انتخاب محل ذخیره ناموفق بود",
+                Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    private void acceptIncomingFile(
+        Uri uri,
+        Intent resultData
+    ) {
+
+        String id = pendingIncomingFileId;
+
+        if (id == null || uri == null) {
+            rejectPendingIncomingFile();
+            return;
+        }
+
+        try {
+
+            int flags = resultData.getFlags() &
+                (
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                );
+
+            if (flags != 0) {
+
+                getContentResolver()
+                    .takePersistableUriPermission(
+                        uri,
+                        flags
+                    );
+            }
+
+        } catch (SecurityException error) {
+
+            android.util.Log.w(
+                "PHONE_BRIDGE",
+                "Persistent destination permission unavailable",
+                error
+            );
+        }
+
+        Intent serviceIntent = new Intent(
+            this,
+            ScreenCaptureService.class
+        );
+
+        serviceIntent.setAction(
+            ScreenCaptureService.ACTION_FILE_ACCEPT
+        );
+
+        serviceIntent.putExtra(
+            ScreenCaptureService.EXTRA_FILE_ID,
+            id
+        );
+
+        serviceIntent.putExtra(
+            ScreenCaptureService.EXTRA_FILE_URI,
+            uri
+        );
+
+        try {
+
+            startService(serviceIntent);
+
+            updateFileDescription(
+                "دریافت فایل آغاز می‌شود..."
+            );
+
+        } catch (Exception error) {
+
+            Toast.makeText(
+                this,
+                "شروع دریافت فایل ناموفق بود",
+                Toast.LENGTH_LONG
+            ).show();
+
+            rejectIncomingFile(id);
+        }
+
+        clearIncomingFileState();
+    }
+
+    private void rejectPendingIncomingFile() {
+
+        String id = pendingIncomingFileId;
+
+        clearIncomingFileState();
+
+        if (id != null) {
+            rejectIncomingFile(id);
+        }
+    }
+
+    private void rejectIncomingFile(String id) {
+
+        Intent serviceIntent = new Intent(
+            this,
+            ScreenCaptureService.class
+        );
+
+        serviceIntent.setAction(
+            ScreenCaptureService.ACTION_FILE_REJECT
+        );
+
+        serviceIntent.putExtra(
+            ScreenCaptureService.EXTRA_FILE_ID,
+            id
+        );
+
+        try {
+            startService(serviceIntent);
+        } catch (Exception error) {
+            android.util.Log.e(
+                "PHONE_BRIDGE",
+                "Could not reject file",
+                error
+            );
+        }
+    }
+
+    private void clearIncomingFileState() {
+
+        pendingIncomingFileId = null;
+        pendingIncomingFileName = null;
+        pendingIncomingFileMime = null;
+    }
+
+    // --------------------------------------------------
+    // File progress
+    // --------------------------------------------------
+
+    private void showFileProgress(
+        long transferred,
+        long total,
+        boolean sending
+    ) {
+
+        int percentage = total > 0
+            ? (int) Math.min(
+                100,
+                transferred * 100 / total
+            )
+            : 0;
+
+        updateFileDescription(
+            (sending ? "ارسال فایل: " : "دریافت فایل: ") +
+            percentage + "%  (" +
+            formatSize(transferred) + " / " +
+            formatSize(total) + ")"
+        );
+    }
+
+    private String formatSize(long size) {
+
+        if (size < 1024) {
+            return size + " bytes";
+        }
+
+        if (size < 1024 * 1024) {
+
+            return String.format(
+                Locale.ROOT,
+                "%.1f KB",
+                size / 1024.0
+            );
+        }
+
+        return String.format(
+            Locale.ROOT,
+            "%.2f MB",
+            size / (1024.0 * 1024.0)
+        );
+    }
+
+    private void updateFileDescription(String message) {
+
+        if (fileFeatureDescription != null) {
+            fileFeatureDescription.setText(message);
+        }
+    }
+
+    // --------------------------------------------------
+    // Activity results
+    // --------------------------------------------------
+
     @Override
     protected void onActivityResult(
-            int requestCode,
-            int resultCode,
-            Intent data
+        int requestCode,
+        int resultCode,
+        Intent data
     ) {
 
         super.onActivityResult(
-                requestCode,
-                resultCode,
-                data
+            requestCode,
+            resultCode,
+            data
         );
 
-        if (requestCode != REQUEST_SCREEN_CAPTURE) {
+        if (requestCode == REQUEST_PICK_FILE) {
+
+            if (resultCode != RESULT_OK ||
+                data == null ||
+                data.getData() == null) {
+
+                return;
+            }
+
+            sendSelectedFile(
+                data.getData(),
+                data
+            );
+
             return;
         }
+
+        if (requestCode == REQUEST_SAVE_FILE) {
+
+            if (resultCode != RESULT_OK ||
+                data == null ||
+                data.getData() == null) {
+
+                rejectPendingIncomingFile();
+                return;
+            }
+
+            acceptIncomingFile(
+                data.getData(),
+                data
+            );
+
+            return;
+        }
+
+        if (requestCode == REQUEST_SCREEN_CAPTURE) {
+
+            handleScreenCaptureResult(
+                resultCode,
+                data
+            );
+        }
+    }
+
+    private void handleScreenCaptureResult(
+        int resultCode,
+        Intent data
+    ) {
 
         if (resultCode != RESULT_OK || data == null) {
 
             Toast.makeText(
-                    this,
-                    "مجوز نمایش صفحه صادر نشد",
-                    Toast.LENGTH_SHORT
+                this,
+                "مجوز نمایش صفحه صادر نشد",
+                Toast.LENGTH_SHORT
             ).show();
 
             return;
@@ -832,31 +1537,31 @@ public class MainActivity extends Activity {
         if (!ScreenCaptureService.isConnected()) {
 
             Toast.makeText(
-                    this,
-                    "اتصال به لپ‌تاپ قطع شده است",
-                    Toast.LENGTH_LONG
+                this,
+                "اتصال به لپ‌تاپ قطع شده است",
+                Toast.LENGTH_LONG
             ).show();
 
             return;
         }
 
         Intent serviceIntent = new Intent(
-                this,
-                ScreenCaptureService.class
+            this,
+            ScreenCaptureService.class
         );
 
         serviceIntent.setAction(
-                ScreenCaptureService.ACTION_START_CAPTURE
+            ScreenCaptureService.ACTION_START_CAPTURE
         );
 
         serviceIntent.putExtra(
-                ScreenCaptureService.EXTRA_RESULT_CODE,
-                resultCode
+            ScreenCaptureService.EXTRA_RESULT_CODE,
+            resultCode
         );
 
         serviceIntent.putExtra(
-                ScreenCaptureService.EXTRA_RESULT_DATA,
-                data
+            ScreenCaptureService.EXTRA_RESULT_DATA,
+            data
         );
 
         try {
@@ -864,16 +1569,67 @@ public class MainActivity extends Activity {
             startService(serviceIntent);
 
             updateStatus(
-                    "در حال شروع نمایش صفحه...",
-                    1
+                "در حال شروع نمایش صفحه...",
+                1
             );
 
         } catch (Exception error) {
 
             Toast.makeText(
+                this,
+                "خطا: " + error.getMessage(),
+                Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    // --------------------------------------------------
+    // Screen capture permission
+    // --------------------------------------------------
+
+    private void requestScreenCapturePermission() {
+
+        if (!ScreenCaptureService.isConnected()) {
+
+            Toast.makeText(
+                this,
+                "ابتدا به لپ‌تاپ متصل شوید",
+                Toast.LENGTH_SHORT
+            ).show();
+
+            return;
+        }
+
+        try {
+
+            MediaProjectionManager manager =
+                (MediaProjectionManager)
+                getSystemService(
+                    Context.MEDIA_PROJECTION_SERVICE
+                );
+
+            if (manager == null) {
+
+                Toast.makeText(
                     this,
-                    "خطا: " + error.getMessage(),
+                    "سرویس ضبط صفحه در دسترس نیست",
                     Toast.LENGTH_LONG
+                ).show();
+
+                return;
+            }
+
+            startActivityForResult(
+                manager.createScreenCaptureIntent(),
+                REQUEST_SCREEN_CAPTURE
+            );
+
+        } catch (Exception error) {
+
+            Toast.makeText(
+                this,
+                "خطا: " + error.getMessage(),
+                Toast.LENGTH_LONG
             ).show();
         }
     }
@@ -885,12 +1641,12 @@ public class MainActivity extends Activity {
     private void disconnect() {
 
         Intent intent = new Intent(
-                this,
-                ScreenCaptureService.class
+            this,
+            ScreenCaptureService.class
         );
 
         intent.setAction(
-                ScreenCaptureService.ACTION_DISCONNECT
+            ScreenCaptureService.ACTION_DISCONNECT
         );
 
         try {
@@ -898,16 +1654,16 @@ public class MainActivity extends Activity {
             startService(intent);
 
             updateStatus(
-                    "در حال قطع اتصال...",
-                    1
+                "در حال قطع اتصال...",
+                1
             );
 
         } catch (Exception error) {
 
             Toast.makeText(
-                    this,
-                    "خطا در قطع اتصال",
-                    Toast.LENGTH_SHORT
+                this,
+                "خطا در قطع اتصال",
+                Toast.LENGTH_SHORT
             ).show();
         }
     }
@@ -916,7 +1672,10 @@ public class MainActivity extends Activity {
     // Status display
     // --------------------------------------------------
 
-    private void updateStatus(String message, int colorCode) {
+    private void updateStatus(
+        String message,
+        int colorCode
+    ) {
 
         if (status == null) {
             return;
@@ -946,22 +1705,33 @@ public class MainActivity extends Activity {
         if (detail != null) {
 
             if (colorCode == 2) {
-                detail.setText("دستگاه به PHONE BRIDGE متصل است.");
+
+                detail.setText(
+                    "دستگاه به PHONE BRIDGE متصل است."
+                );
+
             } else if (colorCode == 1) {
-                detail.setText("در انتظار تکمیل عملیات...");
+
+                detail.setText(
+                    "در انتظار تکمیل عملیات..."
+                );
+
             } else {
-                detail.setText("اتصال فعال نیست.");
+
+                detail.setText(
+                    "اتصال فعال نیست."
+                );
             }
         }
 
         boolean active =
-                ScreenCaptureService.isConnected() ||
-                ScreenCaptureService.isConnecting();
+            ScreenCaptureService.isConnected() ||
+            ScreenCaptureService.isConnecting();
 
         connectButton.setEnabled(!active);
 
         disconnectButton.setVisibility(
-                active ? View.VISIBLE : View.GONE
+            active ? View.VISIBLE : View.GONE
         );
     }
 
@@ -970,58 +1740,76 @@ public class MainActivity extends Activity {
     // --------------------------------------------------
 
     private void addFeature(
-            String icon,
-            String name,
-            String description,
-            int color,
-            boolean enabled
+        String icon,
+        String name,
+        String description,
+        int color
     ) {
 
         LinearLayout item = card();
-        item.setOrientation(LinearLayout.HORIZONTAL);
-        item.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView symbol = text(
-                icon,
-                30,
-                enabled ? color : Color.GRAY
+        item.setOrientation(
+            LinearLayout.HORIZONTAL
         );
 
-        symbol.setGravity(Gravity.CENTER);
+        item.setGravity(
+            Gravity.CENTER_VERTICAL
+        );
+
+        TextView symbol = text(
+            icon,
+            30,
+            color
+        );
+
+        symbol.setGravity(
+            Gravity.CENTER
+        );
 
         item.addView(
-                symbol,
-                new LinearLayout.LayoutParams(
-                        dp(55),
-                        dp(65)
-                )
+            symbol,
+            new LinearLayout.LayoutParams(
+                dp(55),
+                dp(65)
+            )
         );
 
         LinearLayout info = new LinearLayout(this);
-        info.setOrientation(LinearLayout.VERTICAL);
-        info.setPadding(dp(12), 0, 0, 0);
+
+        info.setOrientation(
+            LinearLayout.VERTICAL
+        );
+
+        info.setPadding(
+            dp(12),
+            0,
+            0,
+            0
+        );
 
         TextView title = text(
-                name,
-                16,
-                enabled ? Color.WHITE : Color.GRAY
+            name,
+            16,
+            Color.WHITE
         );
 
         title.setTypeface(
-                null,
-                Typeface.BOLD
+            null,
+            Typeface.BOLD
         );
 
         TextView desc = text(
-                description,
-                11,
-                Color.LTGRAY
+            description,
+            11,
+            Color.LTGRAY
         );
 
         if ("کنترل لمسی".equals(name)) {
-
             touchFeatureDescription = desc;
+        }
 
+        if ("انتقال فایل".equals(name)) {
+            fileFeatureDescription = desc;
         }
 
         info.addView(title);
@@ -1029,19 +1817,22 @@ public class MainActivity extends Activity {
 
         item.addView(info);
 
-        if (enabled) {
+        if ("نمایش صفحه گوشی".equals(name)) {
 
             item.setOnClickListener(
-                    v -> requestScreenCapture()
+                v -> requestScreenCapturePermission()
             );
 
         } else if ("کنترل لمسی".equals(name)) {
 
-            item.setAlpha(1.0f);
-            item.setClickable(true);
+            item.setOnClickListener(
+                v -> openAccessibilitySettings()
+            );
+
+        } else if ("انتقال فایل".equals(name)) {
 
             item.setOnClickListener(
-                    v -> openAccessibilitySettings()
+                v -> showFileTransferMenu()
             );
 
         } else {
@@ -1062,40 +1853,45 @@ public class MainActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
 
-        box.setOrientation(LinearLayout.VERTICAL);
+        box.setOrientation(
+            LinearLayout.VERTICAL
+        );
 
         box.setPadding(
-                dp(18),
-                dp(18),
-                dp(18),
-                dp(18)
+            dp(18),
+            dp(18),
+            dp(18),
+            dp(18)
         );
 
         GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{
-                        Color.rgb(28, 38, 65),
-                        Color.rgb(20, 23, 45)
-                }
+            GradientDrawable.Orientation.TL_BR,
+            new int[]{
+                Color.rgb(28, 38, 65),
+                Color.rgb(20, 23, 45)
+            }
         );
 
         bg.setCornerRadius(dp(20));
 
         bg.setStroke(
-                dp(1),
-                Color.rgb(55, 90, 145)
+            dp(1),
+            Color.rgb(55, 90, 145)
         );
 
         box.setBackground(bg);
 
         box.setLayoutParams(
-                new LinearLayout.LayoutParams(-1, -2)
+            new LinearLayout.LayoutParams(-1, -2)
         );
 
         return box;
     }
 
-    private Button button(String label, int color) {
+    private Button button(
+        String label,
+        int color
+    ) {
 
         Button b = new Button(this);
 
@@ -1105,26 +1901,31 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
 
         GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{color, purple}
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            new int[]{color, purple}
         );
 
         bg.setCornerRadius(dp(15));
+
         b.setBackground(bg);
 
         LinearLayout.LayoutParams params =
-                new LinearLayout.LayoutParams(-1, dp(52));
+            new LinearLayout.LayoutParams(
+                -1,
+                dp(52)
+            );
 
         params.topMargin = dp(18);
+
         b.setLayoutParams(params);
 
         return b;
     }
 
     private TextView text(
-            String value,
-            int size,
-            int color
+        String value,
+        int size,
+        int color
     ) {
 
         TextView t = new TextView(this);
@@ -1141,35 +1942,35 @@ public class MainActivity extends Activity {
         View v = new View(this);
 
         root.addView(
-                v,
-                new LinearLayout.LayoutParams(
-                        1,
-                        dp(height)
-                )
+            v,
+            new LinearLayout.LayoutParams(
+                1,
+                dp(height)
+            )
         );
     }
 
     private void spaceIn(
-            LinearLayout box,
-            int height
+        LinearLayout box,
+        int height
     ) {
 
         View v = new View(this);
 
         box.addView(
-                v,
-                new LinearLayout.LayoutParams(
-                        1,
-                        dp(height)
-                )
+            v,
+            new LinearLayout.LayoutParams(
+                1,
+                dp(height)
+            )
         );
     }
 
     private int dp(int value) {
 
         return (int) (
-                value *
-                getResources().getDisplayMetrics().density
+            value *
+            getResources().getDisplayMetrics().density
         );
     }
 
@@ -1185,9 +1986,6 @@ public class MainActivity extends Activity {
             unregisterReceiver(statusReceiver);
             receiverRegistered = false;
         }
-
-        // اتصال را با خروج از صفحه قطع نمی‌کنیم؛
-        // سرویس مستقل از Activity اجرا می‌شود.
 
         super.onDestroy();
     }
