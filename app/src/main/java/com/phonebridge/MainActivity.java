@@ -1,12 +1,14 @@
 
 package com.phonebridge;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -27,6 +29,7 @@ import android.widget.Toast;
 public class MainActivity extends Activity {
 
     private static final int REQUEST_SCREEN_CAPTURE = 501;
+    private static final int REQUEST_NOTIFICATIONS = 502;
 
     private LinearLayout root;
     private TextView status;
@@ -42,8 +45,12 @@ public class MainActivity extends Activity {
 
     private boolean receiverRegistered = false;
 
+    private String pendingConnectionIp;
+    private String pendingConnectionCode;
+
     private final BroadcastReceiver statusReceiver =
         new BroadcastReceiver() {
+
             @Override
             public void onReceive(Context context, Intent intent) {
 
@@ -287,7 +294,6 @@ public class MainActivity extends Activity {
                     "در حال اتصال...",
                     1
             );
-
         }
     }
 
@@ -432,6 +438,108 @@ public class MainActivity extends Activity {
     }
 
     private void startConnection(String ip, String code) {
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED) {
+
+            pendingConnectionIp = ip;
+            pendingConnectionCode = code;
+
+            new AlertDialog.Builder(this)
+                    .setTitle("اجازه اعلان PHONE BRIDGE")
+                    .setMessage(
+                        "برای نمایش وضعیت اتصال و فعالیت سرویس، " +
+                        "اجازه ارسال اعلان لازم است. " +
+                        "بدون این اجازه نیز می‌توانید اتصال را ادامه دهید."
+                    )
+                    .setPositiveButton(
+                        "اجازه و ادامه",
+                        (dialog, which) -> {
+
+                            requestPermissions(
+                                new String[]{
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                },
+                                REQUEST_NOTIFICATIONS
+                            );
+                        }
+                    )
+                    .setNegativeButton(
+                        "بدون اعلان ادامه بده",
+                        (dialog, which) ->
+                            startPendingConnection()
+                    )
+                    .setOnCancelListener(
+                        dialog -> clearPendingConnection()
+                    )
+                    .show();
+
+            return;
+        }
+
+        startConnectionService(ip, code);
+    }
+
+    private void startPendingConnection() {
+
+        String ip = pendingConnectionIp;
+        String code = pendingConnectionCode;
+
+        clearPendingConnection();
+
+        if (ip == null || code == null) {
+            return;
+        }
+
+        startConnectionService(ip, code);
+    }
+
+    private void clearPendingConnection() {
+
+        pendingConnectionIp = null;
+        pendingConnectionCode = null;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode,
+            String[] permissions,
+            int[] grantResults
+    ) {
+
+        super.onRequestPermissionsResult(
+                requestCode,
+                permissions,
+                grantResults
+        );
+
+        if (requestCode != REQUEST_NOTIFICATIONS) {
+            return;
+        }
+
+        boolean granted =
+                grantResults.length > 0 &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED;
+
+        if (!granted) {
+
+            Toast.makeText(
+                    this,
+                    "بدون اجازه اعلان ادامه می‌دهیم. " +
+                    "وضعیت سرویس ممکن است فقط در Task Manager دیده شود.",
+                    Toast.LENGTH_LONG
+            ).show();
+        }
+
+        startPendingConnection();
+    }
+
+    private void startConnectionService(
+            String ip,
+            String code
+    ) {
 
         Intent intent = new Intent(
                 this,
