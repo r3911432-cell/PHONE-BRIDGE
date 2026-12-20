@@ -19,8 +19,10 @@ import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -30,6 +32,9 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.google.zxing.integration.android.IntentIntegrator;
+import com.google.zxing.integration.android.IntentResult;
 
 import java.util.Locale;
 
@@ -53,6 +58,11 @@ public class MainActivity extends Activity {
     private TextView touchFeatureDescription;
     private TextView fileFeatureDescription;
     private TextView notificationFeatureDescription;
+
+    private TextView pairingTrustDescription;
+
+    private EditText pairingIpInput;
+    private EditText pairingCodeInput;
 
     private Switch notificationSwitch;
 
@@ -915,7 +925,7 @@ public class MainActivity extends Activity {
     }
 
     // --------------------------------------------------
-    // Pairing
+    // Pairing dialog and QR trust
     // --------------------------------------------------
 
     private void showPairDialog() {
@@ -961,7 +971,7 @@ public class MainActivity extends Activity {
         layout.addView(title);
 
         TextView description = text(
-            "آدرس IP لپ‌تاپ و کد ۶ رقمی نمایش‌داده‌شده در ویندوز را وارد کنید.",
+            "ابتدا IP لپ‌تاپ را وارد کنید. سپس QR اختصاصی همان لپ‌تاپ را اسکن کنید و در پایان کد ۶ رقمی را وارد کنید.",
             14,
             Color.LTGRAY
         );
@@ -973,40 +983,86 @@ public class MainActivity extends Activity {
             dp(15)
         );
 
+        description.setLineSpacing(
+            dp(2),
+            1.0f
+        );
+
         layout.addView(description);
 
-        EditText ipInput = new EditText(this);
+        // Laptop IP input
 
-        ipInput.setHint(
+        pairingIpInput = new EditText(this);
+
+        pairingIpInput.setHint(
             "IP لپ‌تاپ، مثال: 192.168.1.104"
         );
 
-        ipInput.setTextColor(Color.WHITE);
-        ipInput.setHintTextColor(Color.GRAY);
-        ipInput.setTextSize(15);
-        ipInput.setSingleLine(true);
+        pairingIpInput.setTextColor(Color.WHITE);
+        pairingIpInput.setHintTextColor(Color.GRAY);
+        pairingIpInput.setTextSize(15);
+        pairingIpInput.setSingleLine(true);
 
-        ipInput.setInputType(
+        pairingIpInput.setInputType(
             InputType.TYPE_CLASS_TEXT |
             InputType.TYPE_TEXT_VARIATION_URI
         );
 
-        layout.addView(ipInput);
+        layout.addView(pairingIpInput);
 
-        EditText codeInput = new EditText(this);
+        // QR trust status
 
-        codeInput.setHint("کد ۶ رقمی");
-        codeInput.setTextColor(Color.WHITE);
-        codeInput.setHintTextColor(Color.GRAY);
-        codeInput.setTextSize(24);
+        pairingTrustDescription = text(
+            "هنوز گواهی این لپ‌تاپ ثبت نشده است.",
+            12,
+            yellow
+        );
 
-        codeInput.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams trustParams =
+            new LinearLayout.LayoutParams(-1, -2);
 
-        codeInput.setInputType(
+        trustParams.topMargin = dp(10);
+
+        pairingTrustDescription.setLayoutParams(
+            trustParams
+        );
+
+        pairingTrustDescription.setLineSpacing(
+            dp(2),
+            1.0f
+        );
+
+        layout.addView(pairingTrustDescription);
+
+        // QR scan button
+
+        Button scanButton = button(
+            "اسکن QR لپ‌تاپ و ثبت گواهی",
+            purple
+        );
+
+        scanButton.setOnClickListener(
+            v -> launchCertificateQrScanner()
+        );
+
+        layout.addView(scanButton);
+
+        // Pairing code input
+
+        pairingCodeInput = new EditText(this);
+
+        pairingCodeInput.setHint("کد ۶ رقمی");
+        pairingCodeInput.setTextColor(Color.WHITE);
+        pairingCodeInput.setHintTextColor(Color.GRAY);
+        pairingCodeInput.setTextSize(24);
+
+        pairingCodeInput.setGravity(Gravity.CENTER);
+
+        pairingCodeInput.setInputType(
             InputType.TYPE_CLASS_NUMBER
         );
 
-        codeInput.setFilters(
+        pairingCodeInput.setFilters(
             new InputFilter[]{
                 new InputFilter.LengthFilter(6)
             }
@@ -1017,9 +1073,9 @@ public class MainActivity extends Activity {
 
         codeParams.topMargin = dp(12);
 
-        codeInput.setLayoutParams(codeParams);
+        pairingCodeInput.setLayoutParams(codeParams);
 
-        layout.addView(codeInput);
+        layout.addView(pairingCodeInput);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setView(layout)
@@ -1038,26 +1094,48 @@ public class MainActivity extends Activity {
 
             confirm.setOnClickListener(v -> {
 
-                String ip = ipInput.getText()
+                String ip = pairingIpInput.getText()
                     .toString()
                     .trim();
 
-                String code = codeInput.getText()
+                String code = pairingCodeInput.getText()
                     .toString()
                     .trim();
 
-                if (ip.isEmpty()) {
+                if (!PhoneBridgeClient.isValidServerIp(ip)) {
 
-                    ipInput.setError(
-                        "آدرس IP را وارد کنید"
+                    pairingIpInput.setError(
+                        "آدرس IPv4 معتبر وارد کنید"
                     );
+
+                    return;
+                }
+
+                if (!PhoneBridgeClient.hasTrustedFingerprint(
+                    this,
+                    ip
+                )) {
+
+                    pairingTrustDescription.setText(
+                        "ابتدا QR همین لپ‌تاپ را اسکن کنید."
+                    );
+
+                    pairingTrustDescription.setTextColor(
+                        yellow
+                    );
+
+                    Toast.makeText(
+                        this,
+                        "گواهی لپ‌تاپ هنوز تأیید نشده است",
+                        Toast.LENGTH_LONG
+                    ).show();
 
                     return;
                 }
 
                 if (!code.matches("\\d{6}")) {
 
-                    codeInput.setError(
+                    pairingCodeInput.setError(
                         "کد باید دقیقاً ۶ رقم باشد"
                     );
 
@@ -1070,7 +1148,224 @@ public class MainActivity extends Activity {
             });
         });
 
+        pairingIpInput.addTextChangedListener(
+            new TextWatcher() {
+
+                @Override
+                public void beforeTextChanged(
+                    CharSequence s,
+                    int start,
+                    int count,
+                    int after
+                ) {
+                }
+
+                @Override
+                public void onTextChanged(
+                    CharSequence s,
+                    int start,
+                    int before,
+                    int count
+                ) {
+
+                    updatePairingTrustStatus(
+                        s.toString().trim()
+                    );
+                }
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                }
+            }
+        );
+
         dialog.show();
+
+        updatePairingTrustStatus("");
+    }
+
+    // --------------------------------------------------
+    // QR scanner
+    // --------------------------------------------------
+
+    private void launchCertificateQrScanner() {
+
+        if (pairingIpInput == null) {
+            return;
+        }
+
+        String ip = pairingIpInput.getText()
+            .toString()
+            .trim();
+
+        if (!PhoneBridgeClient.isValidServerIp(ip)) {
+
+            pairingIpInput.setError(
+                "ابتدا IP لپ‌تاپ را وارد کنید"
+            );
+
+            Toast.makeText(
+                this,
+                "ابتدا آدرس IP همان لپ‌تاپ را وارد کنید",
+                Toast.LENGTH_LONG
+            ).show();
+
+            return;
+        }
+
+        try {
+
+            IntentIntegrator integrator =
+                new IntentIntegrator(this);
+
+            integrator.setDesiredBarcodeFormats(
+                IntentIntegrator.QR_CODE
+            );
+
+            integrator.setPrompt(
+                "QR اختصاصی PHONE-BRIDGE لپ‌تاپ را اسکن کنید"
+            );
+
+            integrator.setBeepEnabled(false);
+            integrator.setBarcodeImageEnabled(false);
+            integrator.setOrientationLocked(false);
+
+            integrator.initiateScan();
+
+        } catch (Exception error) {
+
+            Toast.makeText(
+                this,
+                "باز کردن اسکنر QR ناموفق بود: " +
+                (error.getMessage() == null
+                    ? "Unknown error"
+                    : error.getMessage()),
+                Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    private void handleQrScanResult(IntentResult result) {
+
+        if (result == null ||
+            result.getContents() == null) {
+
+            Toast.makeText(
+                this,
+                "اسکن QR لغو شد",
+                Toast.LENGTH_SHORT
+            ).show();
+
+            return;
+        }
+
+        if (pairingIpInput == null) {
+
+            Toast.makeText(
+                this,
+                "پنجره جفت‌سازی دیگر باز نیست",
+                Toast.LENGTH_LONG
+            ).show();
+
+            return;
+        }
+
+        String ip = pairingIpInput.getText()
+            .toString()
+            .trim();
+
+        if (!PhoneBridgeClient.isValidServerIp(ip)) {
+
+            pairingIpInput.setError(
+                "آدرس IPv4 معتبر وارد کنید"
+            );
+
+            return;
+        }
+
+        String payload = result.getContents();
+
+        String fingerprint =
+            PhoneBridgeClient.readFingerprintFromQr(payload);
+
+        if (fingerprint == null) {
+
+            Toast.makeText(
+                this,
+                "این QR مربوط به گواهی معتبر PHONE-BRIDGE نیست",
+                Toast.LENGTH_LONG
+            ).show();
+
+            return;
+        }
+
+        // Save the scanned fingerprint for this laptop IP.
+        boolean saved =
+            PhoneBridgeClient.saveTrustedFingerprint(
+                this,
+                ip,
+                payload
+            );
+
+        if (!saved) {
+
+            Toast.makeText(
+                this,
+                "ذخیره گواهی لپ‌تاپ ناموفق بود",
+                Toast.LENGTH_LONG
+            ).show();
+
+            return;
+        }
+
+        updatePairingTrustStatus(ip);
+
+        Toast.makeText(
+            this,
+            "گواهی لپ‌تاپ با موفقیت ذخیره شد",
+            Toast.LENGTH_LONG
+        ).show();
+    }
+
+    private void updatePairingTrustStatus(String ip) {
+
+        if (pairingTrustDescription == null) {
+            return;
+        }
+
+        if (!PhoneBridgeClient.isValidServerIp(ip)) {
+
+            pairingTrustDescription.setText(
+                "IP لپ‌تاپ را وارد کنید، سپس QR آن را اسکن کنید."
+            );
+
+            pairingTrustDescription.setTextColor(
+                Color.LTGRAY
+            );
+
+            return;
+        }
+
+        if (PhoneBridgeClient.hasTrustedFingerprint(this, ip)) {
+
+            pairingTrustDescription.setText(
+                "● گواهی این لپ‌تاپ قبلاً ثبت و ذخیره شده است."
+            );
+
+            pairingTrustDescription.setTextColor(
+                green
+            );
+
+        } else {
+
+            pairingTrustDescription.setText(
+                "گواهی این لپ‌تاپ ثبت نشده؛ QR آن را اسکن کنید."
+            );
+
+            pairingTrustDescription.setTextColor(
+                yellow
+            );
+        }
     }
 
     // --------------------------------------------------
@@ -1081,6 +1376,19 @@ public class MainActivity extends Activity {
         String ip,
         String code
     ) {
+
+        if (!PhoneBridgeClient.hasTrustedFingerprint(
+            this,
+            ip
+        )) {
+
+            updateStatus(
+                "ابتدا QR لپ‌تاپ را اسکن کنید",
+                0
+            );
+
+            return;
+        }
 
         if (
             Build.VERSION.SDK_INT >= 33 &&
@@ -1852,6 +2160,20 @@ public class MainActivity extends Activity {
             resultCode,
             data
         );
+
+        // QR scanner result
+        IntentResult qrResult =
+            IntentIntegrator.parseActivityResult(
+                requestCode,
+                resultCode,
+                data
+            );
+
+        if (qrResult != null) {
+
+            handleQrScanResult(qrResult);
+            return;
+        }
 
         if (requestCode == REQUEST_PICK_FILE) {
 
