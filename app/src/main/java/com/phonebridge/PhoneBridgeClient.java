@@ -2,21 +2,21 @@
 package com.phonebridge;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.net.Uri;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.regex.Pattern;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
 import okhttp3.OkHttpClient;
@@ -38,8 +38,16 @@ public class PhoneBridgeClient {
     private static final long MAX_OUTGOING_QUEUE_SIZE =
         4L * 1024 * 1024;
 
-    private static final String FINGERPRINT =
-        "f655bf2f3816eb3636753257b0a6e50fdffe6a811f14f243e3ef643aff5ef744";
+    private static final String PREFS_NAME =
+        "phone_bridge_settings";
+
+    private static final String FINGERPRINT_PREFIX =
+        "trusted_server_fingerprint_";
+
+    public static final String QR_PAYLOAD_PREFIX =
+        "PHONE-BRIDGE-CERT-V1:";
+
+    private static final int SERVER_PORT = 8765;
 
     private static final Pattern IPV4_PATTERN = Pattern.compile(
         "^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\." +
@@ -47,6 +55,9 @@ public class PhoneBridgeClient {
         "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\." +
         "(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$"
     );
+
+    private static final Pattern FINGERPRINT_PATTERN =
+        Pattern.compile("^[0-9a-f]{64}$");
 
     public interface MessageListener {
         void onMessage(JSONObject message);
@@ -80,113 +91,38 @@ public class PhoneBridgeClient {
         void onError(String message);
     }
 
-    private final OkHttpClient client;
+    private final Context appContext;
+
     private final FileTransferManager fileTransferManager;
 
+    private volatile OkHttpClient client;
     private volatile WebSocket socket;
     private volatile MessageListener listener;
     private volatile FileTransferListener fileListener;
 
     private volatile boolean paired = false;
-
     private volatile boolean closed = false;
 
-    public PhoneBridgeClient(Context context) throws Exception {
+    private volatile String connectedHost;
 
-        CertificateFactory factory =
-            CertificateFactory.getInstance("X.509");
+    public PhoneBridgeClient(Context context) {
 
-        Certificate certificate;
-
-        try (InputStream input =
-                 context.getAssets().open("server.crt")) {
-
-            certificate = factory.generateCertificate(input);
-        }
-
-        byte[] digest = MessageDigest.getInstance("SHA-256")
-            .digest(certificate.getEncoded());
-
-        StringBuilder actual = new StringBuilder();
-
-        for (byte b : digest) {
-            actual.append(String.format("%02x", b & 0xff));
-        }
-
-        if (!FINGERPRINT.equals(actual.toString())) {
-            throw new SecurityException(
-                "Server certificate fingerprint mismatch"
+        if (context == null) {
+            throw new IllegalArgumentException(
+                "Context cannot be null"
             );
         }
 
-        KeyStore store = KeyStore.getInstance(
-            KeyStore.getDefaultType()
-        );
+        Context applicationContext =
+            context.getApplicationContext();
 
-        store.load(null, null);
-        store.setCertificateEntry("phonebridge", certificate);
-
-        TrustManagerFactory trustFactory =
-            TrustManagerFactory.getInstance(
-                TrustManagerFactory.getDefaultAlgorithm()
-            );
-
-        trustFactory.init(store);
-
-        X509TrustManager trustManager =
-            (X509TrustManager) trustFactory.getTrustManagers()[0];
-
-        SSLContext sslContext = SSLContext.getInstance("TLS");
-
-        sslContext.init(
-            null,
-            new javax.net.ssl.TrustManager[]{trustManager},
-            null
-        );
-
-        client = new OkHttpClient.Builder()
-            .sslSocketFactory(
-                sslContext.getSocketFactory(),
-                trustManager
-            )
-            .hostnameVerifier((hostname, session) -> {
-
-                try {
-
-                    Certificate[] peerCertificates =
-                        session.getPeerCertificates();
-
-                    if (peerCertificates.length == 0) {
-                        return false;
-                    }
-
-                    byte[] peerDigest =
-                        MessageDigest.getInstance("SHA-256")
-                            .digest(peerCertificates[0].getEncoded());
-
-                    StringBuilder peerFingerprint =
-                        new StringBuilder();
-
-                    for (byte b : peerDigest) {
-
-                        peerFingerprint.append(
-                            String.format("%02x", b & 0xff)
-                        );
-                    }
-
-                    return FINGERPRINT.equals(
-                        peerFingerprint.toString()
-                    );
-
-                } catch (Exception error) {
-                    return false;
-                }
-            })
-            .build();
+        appContext = applicationContext != null
+            ? applicationContext
+            : context;
 
         // File transfer engine.
         fileTransferManager = new FileTransferManager(
-            context,
+            appContext,
             (type, data) -> sendMessage(type, data),
 
             new FileTransferManager.Listener() {
@@ -260,6 +196,379 @@ public class PhoneBridgeClient {
                 }
             }
         );
+    }
+
+    // --------------------------------------------------
+    // QR certificate enrollment
+    // --------------------------------------------------
+
+    private static String normalizeFingerprint(String value) {
+
+        if (value == null) {
+            return null;
+        }
+
+        String normalized = value.trim().toLowerCase(
+            java.util.Locale.ROOT
+        );
+
+        if (!FINGERPRINT_PATTERN.matcher(normalized).matches()) {
+            return null;
+        }
+
+        return normalized;
+    }
+
+    private static String fingerprintPreferenceKey(String host) {
+
+        return FINGERPRINT_PREFIX + host + "_" + SERVER_PORT;
+    }
+
+    public static boolean isValidServerIp(String host) {
+
+        return host != null &&
+            IPV4_PATTERN.matcher(host.trim()).matches();
+    }
+
+    public static String createQrPayload(String fingerprint) {
+
+        String normalized = normalizeFingerprint(fingerprint);
+
+        if (normalized == null) {
+            throw new IllegalArgumentException(
+                "Invalid SHA-256 fingerprint"
+            );
+        }
+
+        return QR_PAYLOAD_PREFIX + normalized;
+    }
+
+    public static String readFingerprintFromQr(String payload) {
+
+        if (payload == null) {
+            return null;
+        }
+
+        String value = payload.trim();
+
+        if (!value.startsWith(QR_PAYLOAD_PREFIX)) {
+            return null;
+        }
+
+        return normalizeFingerprint(
+            value.substring(QR_PAYLOAD_PREFIX.length())
+        );
+    }
+
+    public static boolean saveTrustedFingerprint(
+        Context context,
+        String serverIp,
+        String qrPayload
+    ) {
+
+        if (context == null ||
+            !isValidServerIp(serverIp)) {
+            return false;
+        }
+
+        String fingerprint =
+            readFingerprintFromQr(qrPayload);
+
+        if (fingerprint == null) {
+            return false;
+        }
+
+        Context applicationContext =
+            context.getApplicationContext();
+
+        Context safeContext =
+            applicationContext != null
+                ? applicationContext
+                : context;
+
+        SharedPreferences preferences =
+            safeContext.getSharedPreferences(
+                PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+
+        return preferences.edit()
+            .putString(
+                fingerprintPreferenceKey(serverIp.trim()),
+                fingerprint
+            )
+            .commit();
+    }
+
+    public static boolean hasTrustedFingerprint(
+        Context context,
+        String serverIp
+    ) {
+
+        if (context == null ||
+            !isValidServerIp(serverIp)) {
+            return false;
+        }
+
+        Context applicationContext =
+            context.getApplicationContext();
+
+        Context safeContext =
+            applicationContext != null
+                ? applicationContext
+                : context;
+
+        SharedPreferences preferences =
+            safeContext.getSharedPreferences(
+                PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+
+        String fingerprint = preferences.getString(
+            fingerprintPreferenceKey(serverIp.trim()),
+            null
+        );
+
+        return normalizeFingerprint(fingerprint) != null;
+    }
+
+    public static boolean removeTrustedFingerprint(
+        Context context,
+        String serverIp
+    ) {
+
+        if (context == null ||
+            !isValidServerIp(serverIp)) {
+            return false;
+        }
+
+        Context applicationContext =
+            context.getApplicationContext();
+
+        Context safeContext =
+            applicationContext != null
+                ? applicationContext
+                : context;
+
+        SharedPreferences preferences =
+            safeContext.getSharedPreferences(
+                PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+
+        return preferences.edit()
+            .remove(
+                fingerprintPreferenceKey(serverIp.trim())
+            )
+            .commit();
+    }
+
+    private String loadTrustedFingerprint(String serverIp) {
+
+        SharedPreferences preferences =
+            appContext.getSharedPreferences(
+                PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+
+        return normalizeFingerprint(
+            preferences.getString(
+                fingerprintPreferenceKey(serverIp),
+                null
+            )
+        );
+    }
+
+    // --------------------------------------------------
+    // TLS certificate pinning
+    // --------------------------------------------------
+
+    private static byte[] decodeFingerprint(String fingerprint)
+            throws CertificateException {
+
+        String normalized = normalizeFingerprint(fingerprint);
+
+        if (normalized == null) {
+            throw new CertificateException(
+                "Invalid trusted certificate fingerprint"
+            );
+        }
+
+        byte[] result = new byte[32];
+
+        for (int i = 0; i < result.length; i++) {
+
+            int index = i * 2;
+
+            result[i] = (byte) Integer.parseInt(
+                normalized.substring(index, index + 2),
+                16
+            );
+        }
+
+        return result;
+    }
+
+    private static byte[] certificateFingerprint(
+        X509Certificate certificate
+    ) throws CertificateException {
+
+        try {
+
+            return MessageDigest.getInstance("SHA-256")
+                .digest(certificate.getEncoded());
+
+        } catch (GeneralSecurityException error) {
+
+            throw new CertificateException(
+                "Could not calculate certificate fingerprint",
+                error
+            );
+        }
+    }
+
+    private static void verifyPinnedCertificate(
+        X509Certificate certificate,
+        byte[] expectedFingerprint
+    ) throws CertificateException {
+
+        if (certificate == null) {
+            throw new CertificateException(
+                "Server certificate is missing"
+            );
+        }
+
+        // Reject expired or not-yet-valid certificates.
+        certificate.checkValidity();
+
+        // This product currently uses self-signed server certificates.
+        try {
+
+            certificate.verify(
+                certificate.getPublicKey()
+            );
+
+        } catch (GeneralSecurityException error) {
+
+            throw new CertificateException(
+                "Server certificate signature is invalid",
+                error
+            );
+        }
+
+        byte[] actualFingerprint =
+            certificateFingerprint(certificate);
+
+        // Constant-time fingerprint comparison.
+        if (!MessageDigest.isEqual(
+            expectedFingerprint,
+            actualFingerprint
+        )) {
+
+            throw new CertificateException(
+                "Server certificate fingerprint does not match " +
+                "the QR code trusted for this laptop."
+            );
+        }
+    }
+
+    private OkHttpClient createPinnedClient(
+        String expectedFingerprint
+    ) throws Exception {
+
+        final byte[] expected =
+            decodeFingerprint(expectedFingerprint);
+
+        X509TrustManager trustManager =
+            new X509TrustManager() {
+
+                @Override
+                public void checkClientTrusted(
+                    X509Certificate[] chain,
+                    String authType
+                ) throws CertificateException {
+
+                    throw new CertificateException(
+                        "Client certificates are not accepted"
+                    );
+                }
+
+                @Override
+                public void checkServerTrusted(
+                    X509Certificate[] chain,
+                    String authType
+                ) throws CertificateException {
+
+                    if (chain == null || chain.length == 0) {
+
+                        throw new CertificateException(
+                            "Server did not provide a certificate"
+                        );
+                    }
+
+                    verifyPinnedCertificate(
+                        chain[0],
+                        expected
+                    );
+                }
+
+                @Override
+                public X509Certificate[] getAcceptedIssuers() {
+
+                    return new X509Certificate[0];
+                }
+            };
+
+        SSLContext sslContext =
+            SSLContext.getInstance("TLS");
+
+        sslContext.init(
+            null,
+            new javax.net.ssl.TrustManager[]{
+                trustManager
+            },
+            null
+        );
+
+        return new OkHttpClient.Builder()
+
+            .sslSocketFactory(
+                sslContext.getSocketFactory(),
+                trustManager
+            )
+
+            // The certificate is self-signed and identifies the
+            // server through its QR-confirmed SHA-256 fingerprint.
+            // Trust is still enforced by the X509TrustManager above.
+            .hostnameVerifier((hostname, session) -> {
+
+                try {
+
+                    java.security.cert.Certificate[] certificates =
+                        session.getPeerCertificates();
+
+                    if (certificates.length == 0 ||
+                        !(certificates[0] instanceof X509Certificate)) {
+                        return false;
+                    }
+
+                    verifyPinnedCertificate(
+                        (X509Certificate) certificates[0],
+                        expected
+                    );
+
+                    return true;
+
+                } catch (Exception error) {
+                    return false;
+                }
+            })
+
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build();
     }
 
     // --------------------------------------------------
@@ -457,9 +766,11 @@ public class PhoneBridgeClient {
     ) {
 
         if (closed) {
+
             if (messageListener != null) {
                 messageListener.onError("Client is closed");
             }
+
             return;
         }
 
@@ -474,8 +785,9 @@ public class PhoneBridgeClient {
             return;
         }
 
-        if (ip == null ||
-            !IPV4_PATTERN.matcher(ip).matches()) {
+        String host = ip == null ? "" : ip.trim();
+
+        if (!isValidServerIp(host)) {
 
             if (messageListener != null) {
                 messageListener.onError("Invalid IPv4 address");
@@ -498,12 +810,47 @@ public class PhoneBridgeClient {
 
         listener = messageListener;
         paired = false;
+        connectedHost = host;
+
+        // Each laptop has its own certificate fingerprint.
+        String expectedFingerprint =
+            loadTrustedFingerprint(host);
+
+        if (expectedFingerprint == null) {
+
+            reportError(
+                "This laptop has not been trusted yet. " +
+                "Scan its PHONE-BRIDGE QR code first."
+            );
+
+            return;
+        }
+
+        try {
+
+            client = createPinnedClient(
+                expectedFingerprint
+            );
+
+        } catch (Exception error) {
+
+            reportError(
+                "Could not initialize secure connection: " +
+                (error.getMessage() == null
+                    ? "Unknown TLS error"
+                    : error.getMessage())
+            );
+
+            return;
+        }
 
         Request request = new Request.Builder()
-            .url("wss://" + ip + ":8765")
+            .url("wss://" + host + ":" + SERVER_PORT)
             .build();
 
-        socket = client.newWebSocket(
+        OkHttpClient activeClient = client;
+
+        socket = activeClient.newWebSocket(
             request,
             new WebSocketListener() {
 
@@ -514,7 +861,12 @@ public class PhoneBridgeClient {
                 ) {
 
                     if (socket != webSocket || closed) {
-                        webSocket.close(1000, "Cancelled");
+
+                        webSocket.close(
+                            1000,
+                            "Cancelled"
+                        );
+
                         return;
                     }
 
@@ -604,6 +956,7 @@ public class PhoneBridgeClient {
                             "CONTROL_SWIPE".equals(type)) {
 
                             if (!paired) {
+
                                 throw new JSONException(
                                     "Control before pairing"
                                 );
@@ -627,6 +980,7 @@ public class PhoneBridgeClient {
                         if (isFileMessage(type)) {
 
                             if (!paired) {
+
                                 throw new JSONException(
                                     "File transfer before pairing"
                                 );
@@ -686,11 +1040,17 @@ public class PhoneBridgeClient {
 
                         fileTransferManager.close();
 
-                        reportError(
+                        String detail =
                             error.getMessage() == null
                                 ? "Connection failed"
-                                : error.getMessage()
-                        );
+                                : error.getMessage();
+
+                        if (response != null) {
+                            detail += " (HTTP " +
+                                response.code() + ")";
+                        }
+
+                        reportError(detail);
 
                         MessageListener currentListener = listener;
 
@@ -779,6 +1139,7 @@ public class PhoneBridgeClient {
 
             if (encoded.getBytes(StandardCharsets.UTF_8).length
                     > MAX_MESSAGE_SIZE) {
+
                 return false;
             }
 
@@ -800,12 +1161,14 @@ public class PhoneBridgeClient {
         if (currentSocket == null ||
             !paired ||
             closed) {
+
             return false;
         }
 
         if (jpegFrame == null ||
             jpegFrame.length < 4 ||
             jpegFrame.length > MAX_FRAME_SIZE) {
+
             return false;
         }
 
@@ -827,10 +1190,13 @@ public class PhoneBridgeClient {
 
         if (queuedBytes + jpegFrame.length >
                 MAX_OUTGOING_QUEUE_SIZE) {
+
             return false;
         }
 
-        return currentSocket.send(ByteString.of(jpegFrame));
+        return currentSocket.send(
+            ByteString.of(jpegFrame)
+        );
     }
 
     // --------------------------------------------------
@@ -870,6 +1236,18 @@ public class PhoneBridgeClient {
                 1000,
                 "User disconnected"
             );
+        }
+
+        OkHttpClient currentClient = client;
+        client = null;
+
+        if (currentClient != null) {
+
+            currentClient.dispatcher()
+                .executorService()
+                .shutdown();
+
+            currentClient.connectionPool().evictAll();
         }
 
         listener = null;
