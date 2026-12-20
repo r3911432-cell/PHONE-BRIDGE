@@ -1,5 +1,4 @@
 
-<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Network permissions -->
@@ -35,7 +34,6 @@
         android:usesCleartextTraffic="false"
         android:hardwareAccelerated="true">
 
-        <!-- Main Activity -->
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -47,13 +45,11 @@
 
         </activity>
 
-        <!-- Screen Capture and Connection Service -->
         <service
             android:name=".ScreenCaptureService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|mediaProjection" />
 
-        <!-- Touch Accessibility Service -->
         <service
             android:name=".PhoneBridgeAccessibilityService"
             android:label="PHONE BRIDGE Touch Control"
@@ -70,7 +66,6 @@
 
         </service>
 
-        <!-- Notification Listener Service -->
         <service
             android:name=".PhoneBridgeNotificationListener"
             android:label="PHONE BRIDGE Notification Access"
